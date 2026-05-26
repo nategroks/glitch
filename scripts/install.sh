@@ -13,6 +13,50 @@ DOCS_DIR="$REPO_DIR/docs"
 mkdir -p "$REPO_DIR/variants" "$REPO_DIR/noise" "$REPO_DIR/encryption" "$SRC_DIR"
 cd "$REPO_DIR"
 
+# ---------------------------------------------------------------------------
+# Interactive selection helpers
+# ---------------------------------------------------------------------------
+
+# Present a numbered menu and store the chosen 1-based index in MENU_CHOICE.
+# Reads from the controlling terminal; on empty/EOF/invalid input it keeps the
+# supplied default so non-interactive runs never hang.
+ask_menu() {
+  local label="$1" default="$2"; shift 2
+  local options=("$@") i choice
+
+  printf '\n%s\n' "$label" >&2
+  for i in "${!options[@]}"; do
+    printf '  %d) %s\n' "$((i + 1))" "${options[$i]}" >&2
+  done
+  printf 'Choice [%s]: ' "$default" >&2
+
+  if { exec 3</dev/tty; } 2>/dev/null; then
+    read -r choice <&3 || choice=""
+    exec 3<&-
+  else
+    read -r choice || choice=""
+  fi
+
+  case "$choice" in
+    ''|*[!0-9]*) choice="$default" ;;
+  esac
+  if [ "$choice" -lt 1 ] || [ "$choice" -gt "${#options[@]}" ]; then
+    choice="$default"
+  fi
+  MENU_CHOICE="$choice"
+}
+
+# Set key=value in a config file, replacing an existing key or appending.
+set_kv() {
+  local file="$1" key="$2" value="$3"
+  touch "$file"
+  if grep -q "^${key}=" "$file" 2>/dev/null; then
+    sed -i "s|^${key}=.*|${key}=${value}|" "$file"
+  else
+    printf '%s=%s\n' "$key" "$value" >> "$file"
+  fi
+}
+
 write_default_color_config() {
   local palette="${1:-${GLITCH_PALETTE:-${PALETTE:-miami}}}"
   local palette_label
@@ -252,6 +296,62 @@ glitch will randomly pick one on each run (or honor GLITCH_VARIANT).
 EOF
 fi
 
+# ---------------------------------------------------------------------------
+# Quick setup menus (palette, shape, stats, network)
+# ---------------------------------------------------------------------------
+echo "glitch installer — quick setup (press Enter to accept the [default])"
+
+# Palette ------------------------------------------------------------------
+palette_opts=(miami sunset neon random auto)
+palette_default=5
+env_palette="${GLITCH_PALETTE:-${PALETTE:-}}"
+for i in "${!palette_opts[@]}"; do
+  [ "${palette_opts[$i]}" = "$env_palette" ] && palette_default=$((i + 1))
+done
+ask_menu "Color palette:" "$palette_default" \
+  "miami    — purple/pink neon" \
+  "sunset   — magenta/orange grid" \
+  "neon     — aqua coast" \
+  "random   — pick a preset at random" \
+  "auto     — sample colors from your variant PNGs"
+CHOSEN_PALETTE="${palette_opts[$((MENU_CHOICE - 1))]}"
+
+# Shape --------------------------------------------------------------------
+shape_opts=(gentoo arch)
+shape_default=1
+[ -f "$SHAPE_CFG" ] && . "$SHAPE_CFG" 2>/dev/null || true
+for i in "${!shape_opts[@]}"; do
+  [ "${shape_opts[$i]}" = "${SHAPE:-}" ] && shape_default=$((i + 1))
+done
+ask_menu "Logo shape:" "$shape_default" \
+  "gentoo — wide swirl" \
+  "arch   — compact peak"
+CHOSEN_SHAPE="${shape_opts[$((MENU_CHOICE - 1))]}"
+
+# Stats panel --------------------------------------------------------------
+ask_menu "Stats panel:" 1 \
+  "default      — distro, kernel, uptime, mem, ip4, pub4, disk, ports, cpu, entropy" \
+  "minimal      — distro, kernel, uptime, mem" \
+  "network      — adds host, user, shell, dns, ntp, ip6" \
+  "keep current — leave existing STATS untouched"
+case "$MENU_CHOICE" in
+  1) CHOSEN_STATS="distro,kernel,uptime,mem,ip4,pub4,disk,ports,cpu,entropy" ;;
+  2) CHOSEN_STATS="distro,kernel,uptime,mem" ;;
+  3) CHOSEN_STATS="distro,kernel,uptime,mem,host,user,shell,cpu,ip4,ip6,pub4,dns,ntp,entropy" ;;
+  *) CHOSEN_STATS="" ;;
+esac
+
+# Network & speed ----------------------------------------------------------
+ask_menu "Network & speed:" 1 \
+  "online  — fetch variant images + full stats" \
+  "offline — no image fetching" \
+  "fast    — offline and skip slow network stats"
+case "$MENU_CHOICE" in
+  1) CHOSEN_NET_IMAGES=1; CHOSEN_FAST=0 ;;
+  2) CHOSEN_NET_IMAGES=0; CHOSEN_FAST=0 ;;
+  3) CHOSEN_NET_IMAGES=0; CHOSEN_FAST=1 ;;
+esac
+
 if [ ! -f "$SHAPE_CFG" ]; then
   cat > "$SHAPE_CFG" <<'EOF'
 # ~/.config/glitch/shape.config
@@ -261,6 +361,7 @@ if [ ! -f "$SHAPE_CFG" ]; then
 SHAPE=gentoo
 EOF
 fi
+set_kv "$SHAPE_CFG" SHAPE "$CHOSEN_SHAPE"
 
 # Create default glitch.config if missing
 if [ ! -f "$CONFIG_DIR/glitch.config" ]; then
@@ -290,17 +391,23 @@ STATS=distro,kernel,uptime,mem,ip4,pub4,disk,ports,cpu,entropy
 EOF
 fi
 
-# Seed a few default square/circle PNGs if variants is empty
-if ! ls "$VARIANT_DIR"/*.png >/dev/null 2>&1; then
+# Apply menu selections to glitch.config
+if [ -n "$CHOSEN_STATS" ]; then
+  set_kv "$CONFIG_DIR/glitch.config" STATS "$CHOSEN_STATS"
+fi
+set_kv "$CONFIG_DIR/glitch.config" NET_IMAGES "$CHOSEN_NET_IMAGES"
+set_kv "$CONFIG_DIR/glitch.config" FAST "$CHOSEN_FAST"
+
+# Seed a few default square/circle PNGs if variants is empty (online mode only)
+if [ "$CHOSEN_NET_IMAGES" = "1" ] && ! ls "$VARIANT_DIR"/*.png >/dev/null 2>&1; then
   if [ -x "$REPO_DIR/glitch" ]; then
     "$REPO_DIR/glitch" --fetch-only >/dev/null 2>&1 || true
   fi
 fi
 
-palette_hint="${GLITCH_PALETTE:-${PALETTE:-}}"
-if [ -n "$palette_hint" ] && [ "$palette_hint" != "auto" ]; then
-  echo "[*] Using baked-in palette '$palette_hint' (set GLITCH_PALETTE=auto to sample images)."
-  write_default_color_config "$palette_hint"
+if [ "$CHOSEN_PALETTE" != "auto" ]; then
+  echo "[*] Using baked-in palette '$CHOSEN_PALETTE'."
+  write_default_color_config "$CHOSEN_PALETTE"
 else
   mapfile -t IMAGE_SOURCES < <(collect_image_paths)
   if [ ${#IMAGE_SOURCES[@]} -gt 0 ]; then
