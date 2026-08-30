@@ -6,6 +6,7 @@ glitch \- animated vaporwave system information
 .RI [ --once ]
 .RI [ --speed ms ]
 .RI [ --duration ms ]
+.RI [ --ca NAME ]
 .br
 .B glitch gen-pass
 .RI [ len ]
@@ -26,6 +27,12 @@ glitch displays animated vaporwave\-styled system information.
 --speed ms : set frame delay
 .br
 --duration ms : set total runtime (0 disables cap)
+.br
+--ca NAME : cellular automaton for the glyph field. One of off, random, life,
+seeds, brain, cyclic, rule30, rule90, rule110, rule184. The field populates one
+cell at a time in a random order drawn from the same entropy source as the
+.B entropy
+subcommand, then the automaton starts stepping.
 .SH ENVIRONMENT
 GLITCH_SPEED : frame delay in ms
 .br
@@ -33,9 +40,11 @@ GLITCH_DURATION_MS : total runtime in ms
 .br
 GLITCH_VARIANT / GLITCH_NOISE : lock image/noise mode
 .br
+GLITCH_CA : lock the automaton mode (same values as --ca)
+.br
 GLITCH_VARIANT_DIR / LOCAL_IMAGES_DIR : custom variant directory
 .br
-GLITCH_DEBUG : emit palette debug logs
+GLITCH_DEBUG : emit palette and automaton debug logs
 .br
 COLOR_CONFIG : override path for color.config
 .SH FILES
@@ -46,7 +55,7 @@ COLOR_CONFIG : override path for color.config
 .SH CONFIG
 glitch.config keys:
 .br
-NET_IMAGES, FETCH_SOURCE, FETCH_COUNT, FETCH_MAX, LOCAL_IMAGES_DIR, COLOR_CONFIG (path to color.config), STATS (comma list).
+NET_IMAGES, FETCH_SOURCE, FETCH_COUNT, FETCH_MAX, LOCAL_IMAGES_DIR, COLOR_CONFIG (path to color.config), STATS (comma list), CA (automaton mode).
 .br
 color.config: hex keys BG1..BG4, FG_DIS/FG_KER/FG_UPT/FG_MEM/FG_PIPE, optional PRIMARY note.
 .SH BUILD MODES

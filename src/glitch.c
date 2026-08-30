@@ -398,6 +398,7 @@ typedef struct {
 	char image_url[512];
 	int fast;
 	int net_stats;
+	char ca[32];
 } AppConfig;
 
 static const char *default_variant_dir(char *buf, size_t buf_size);
@@ -2453,6 +2454,7 @@ static void set_default_config(AppConfig *cfg) {
 	cfg->image_url[0] = '\0';
 	cfg->fast = 0;
 	cfg->net_stats = 1;
+	snprintf(cfg->ca, sizeof(cfg->ca), "random");
 	g_allow_any_variant = 0;
 	snprintf(cfg->stats_keys[0], sizeof(cfg->stats_keys[0]), "distro");
     snprintf(cfg->stats_keys[1], sizeof(cfg->stats_keys[1]), "kernel");
@@ -2506,6 +2508,8 @@ static void load_app_config(AppConfig *cfg) {
 			cfg->fast = atoi(val) != 0;
 		} else if (strcmp(key, "NET_STATS") == 0) {
 			cfg->net_stats = atoi(val) != 0;
+		} else if (strcmp(key, "CA") == 0) {
+			snprintf(cfg->ca, sizeof(cfg->ca), "%s", val);
 		} else if (strcmp(key, "STATS") == 0) {
 			int count = 0;
 			char *tok = strtok(val, ",");
@@ -2781,6 +2785,368 @@ static void print_entropy_footer(int img_gap) {
     printf(F_RESET "\033[2m]\033[0m \033[2m%s\033[0m\n", suffix);
 }
 
+/* ---------- cellular automata field ----------
+ *
+ * Instead of plain per-cell jitter the glyph field can be driven by a
+ * cellular automaton. Two phases:
+ *
+ *   1. populate - the field starts empty and cells switch on one at a time in
+ *      a random sequence drawn from the same entropy source the `entropy`
+ *      subcommand uses (/dev/urandom, internal RNG fallback). The order is a
+ *      Fisher-Yates shuffle keyed on those bytes, so every run fills in a
+ *      different pattern.
+ *   2. evolve - once the whole field is populated the automaton starts
+ *      stepping, one generation per frame.
+ *
+ * The seed state also comes from entropy; when the active noise mode carries a
+ * template the silhouette is stamped in as live cells so locked glyph modes
+ * still read at frame 0.
+ */
+
+#define CA_COLS_MAX     SHAPE_COLS
+#define CA_ROWS_MAX     MAX_STATS
+#define CA_CELLS_MAX    (CA_COLS_MAX * CA_ROWS_MAX)
+#define CA_SEED_PCT     38   /* live-cell density of the entropy seed */
+#define CA_REVEAL_FRAMES 12  /* frames the populate phase spans */
+#define CA_CYCLIC_STATES 4
+
+enum {
+    CA_OFF = 0,
+    CA_LIFE,        /* Conway B3/S23 */
+    CA_SEEDS,       /* B2/S  */
+    CA_BRAIN,       /* Brian's Brain: on -> dying -> off */
+    CA_CYCLIC,      /* cyclic CA, CA_CYCLIC_STATES colours */
+    CA_ELEMENTARY   /* Wolfram elementary rule, scrolling upward */
+};
+
+typedef struct {
+    const char *name;
+    int kind;
+    int rule;   /* elementary rule number; unused otherwise */
+} CaMode;
+
+static const CaMode ca_modes[] = {
+    { "life",    CA_LIFE,       0   },
+    { "seeds",   CA_SEEDS,      0   },
+    { "brain",   CA_BRAIN,      0   },
+    { "cyclic",  CA_CYCLIC,     0   },
+    { "rule30",  CA_ELEMENTARY, 30  },
+    { "rule90",  CA_ELEMENTARY, 90  },
+    { "rule110", CA_ELEMENTARY, 110 },
+    { "rule184", CA_ELEMENTARY, 184 },
+    { NULL,      CA_OFF,        0   }
+};
+
+static int g_ca_kind = CA_OFF;
+static int g_ca_rule = 0;
+static const char *g_ca_name = "off";
+static int g_ca_instant = 0;        /* --once: skip the populate animation */
+static int g_ca_ready = 0;
+static int g_ca_rows = 0;
+static int g_ca_cols = 0;
+static int g_ca_total = 0;
+static int g_ca_revealed = 0;
+static int g_ca_reveal_step = 1;
+static int g_ca_stale = 0;
+static unsigned char g_ca_grid[CA_CELLS_MAX];
+static unsigned char g_ca_scratch[CA_CELLS_MAX];
+static unsigned char g_ca_shown[CA_CELLS_MAX];
+static unsigned short g_ca_order[CA_CELLS_MAX];
+
+static int ca_mode_count(void) {
+    int n = 0;
+    while (ca_modes[n].name != NULL) n++;
+    return n;
+}
+
+/* Resolve GLITCH_CA / the CA config key. "off" disables, "random" (or an
+ * unknown name) picks one for this run. */
+static void init_ca_mode(const char *want) {
+    if (!want || !*want) want = "random";
+
+    if (strcmp(want, "off") == 0 || strcmp(want, "0") == 0 || strcmp(want, "none") == 0) {
+        g_ca_kind = CA_OFF;
+        g_ca_name = "off";
+        if (getenv("GLITCH_DEBUG")) {
+            fprintf(stderr, "[glitch] automaton: off\n");
+        }
+        return;
+    }
+
+    const CaMode *pick = NULL;
+    if (strcmp(want, "random") != 0 && strcmp(want, "1") != 0 && strcmp(want, "on") != 0) {
+        for (int i = 0; ca_modes[i].name != NULL; ++i) {
+            if (strcmp(want, ca_modes[i].name) == 0) {
+                pick = &ca_modes[i];
+                break;
+            }
+        }
+    }
+    if (!pick) {
+        pick = &ca_modes[rng_range(ca_mode_count())];
+    }
+
+    g_ca_kind = pick->kind;
+    g_ca_rule = pick->rule;
+    g_ca_name = pick->name;
+    g_ca_ready = 0;
+
+    if (getenv("GLITCH_DEBUG")) {
+        fprintf(stderr, "[glitch] automaton: %s\n", g_ca_name);
+    }
+}
+
+static unsigned char ca_elementary_next(const unsigned char *row, int x) {
+    int l = row[(x - 1 + g_ca_cols) % g_ca_cols] ? 1 : 0;
+    int c = row[x] ? 1 : 0;
+    int r = row[(x + 1) % g_ca_cols] ? 1 : 0;
+    return (unsigned char)((g_ca_rule >> ((l << 2) | (c << 1) | r)) & 1);
+}
+
+/* Count neighbours in `state` on the torus. */
+static int ca_neighbours(int x, int y, int state) {
+    int n = 0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (dx == 0 && dy == 0) continue;
+            int nx = (x + dx + g_ca_cols) % g_ca_cols;
+            int ny = (y + dy + g_ca_rows) % g_ca_rows;
+            if (g_ca_grid[ny * g_ca_cols + nx] == (unsigned char)state) n++;
+        }
+    }
+    return n;
+}
+
+/* Sprinkle live cells from fresh entropy; used for the initial seed and to
+ * revive a field that has stalled. */
+static void ca_sprinkle(int pct) {
+    unsigned char bytes[CA_CELLS_MAX];
+    get_random_bytes(bytes, (size_t)g_ca_total);
+    int states = (g_ca_kind == CA_CYCLIC) ? CA_CYCLIC_STATES : 2;
+    for (int i = 0; i < g_ca_total; ++i) {
+        if (states > 2) {
+            g_ca_grid[i] = (unsigned char)(bytes[i] % (unsigned)states);
+        } else if ((bytes[i] % 100u) < (unsigned)pct) {
+            g_ca_grid[i] = 1;
+        }
+    }
+}
+
+/* Stamp the active noise template in as live cells. */
+static void ca_stamp_template(void) {
+    if (!active_noise) return;
+    for (int y = 0; y < g_ca_rows && y < LINES; ++y) {
+        const char *tmpl = active_noise->rows[y];
+        if (!tmpl) continue;
+        int len = (int)strlen(tmpl);
+        if (len > g_ca_cols) len = g_ca_cols;
+        for (int x = 0; x < len; ++x) {
+            if (tmpl[x] != ' ') g_ca_grid[y * g_ca_cols + x] = 1;
+        }
+    }
+}
+
+static void ca_seed(void) {
+    unsigned char coin = 0;
+
+    memset(g_ca_grid, 0, sizeof(g_ca_grid));
+
+    if (g_ca_kind == CA_ELEMENTARY) {
+        unsigned char bytes[CA_COLS_MAX];
+        get_random_bytes(bytes, (size_t)g_ca_cols);
+        get_random_bytes(&coin, 1);
+        if (coin & 1u) {
+            /* single live cell: the classic fractal cone */
+            g_ca_grid[g_ca_cols / 2] = 1;
+        } else {
+            int live = 0;
+            for (int x = 0; x < g_ca_cols; ++x) {
+                g_ca_grid[x] = (unsigned char)(bytes[x] & 1u);
+                live += g_ca_grid[x];
+            }
+            if (!live) g_ca_grid[g_ca_cols / 2] = 1;
+        }
+        for (int y = 1; y < g_ca_rows; ++y) {
+            const unsigned char *prev = &g_ca_grid[(y - 1) * g_ca_cols];
+            unsigned char *dst = &g_ca_grid[y * g_ca_cols];
+            for (int x = 0; x < g_ca_cols; ++x) {
+                dst[x] = ca_elementary_next(prev, x);
+            }
+        }
+        return;
+    }
+
+    ca_sprinkle(CA_SEED_PCT);
+    ca_stamp_template();
+}
+
+/* Fisher-Yates over the cell indices, keyed on entropy bytes. This is the
+ * order the field populates in; it is cosmetic, so the slight modulo bias is
+ * not worth rejection sampling. */
+static void ca_shuffle_order(void) {
+    unsigned char bytes[CA_CELLS_MAX * 2];
+
+    for (int i = 0; i < g_ca_total; ++i) {
+        g_ca_order[i] = (unsigned short)i;
+    }
+    get_random_bytes(bytes, (size_t)g_ca_total * 2);
+    for (int i = g_ca_total - 1; i > 0; --i) {
+        unsigned int r = ((unsigned int)bytes[i * 2] << 8) | (unsigned int)bytes[i * 2 + 1];
+        int j = (int)(r % (unsigned int)(i + 1));
+        unsigned short tmp = g_ca_order[i];
+        g_ca_order[i] = g_ca_order[j];
+        g_ca_order[j] = tmp;
+    }
+}
+
+static void ca_step(void) {
+    if (g_ca_kind == CA_ELEMENTARY) {
+        /* scroll up one row and grow a new generation at the bottom */
+        unsigned char last[CA_COLS_MAX];
+        memcpy(last, &g_ca_grid[(g_ca_rows - 1) * g_ca_cols], (size_t)g_ca_cols);
+        if (g_ca_rows > 1) {
+            memmove(g_ca_grid, g_ca_grid + g_ca_cols,
+                    (size_t)((g_ca_rows - 1) * g_ca_cols));
+        }
+        unsigned char *dst = &g_ca_grid[(g_ca_rows - 1) * g_ca_cols];
+        for (int x = 0; x < g_ca_cols; ++x) {
+            dst[x] = ca_elementary_next(last, x);
+        }
+        return;
+    }
+
+    int live = 0;
+    for (int y = 0; y < g_ca_rows; ++y) {
+        for (int x = 0; x < g_ca_cols; ++x) {
+            int idx = y * g_ca_cols + x;
+            unsigned char v = g_ca_grid[idx];
+            unsigned char nv = v;
+
+            switch (g_ca_kind) {
+                case CA_LIFE: {
+                    int n = ca_neighbours(x, y, 1);
+                    nv = (unsigned char)(v ? (n == 2 || n == 3) : (n == 3));
+                    break;
+                }
+                case CA_SEEDS: {
+                    int n = ca_neighbours(x, y, 1);
+                    nv = (unsigned char)(!v && n == 2);
+                    break;
+                }
+                case CA_BRAIN: {
+                    if (v == 1) nv = 2;              /* on -> dying */
+                    else if (v == 2) nv = 0;         /* dying -> off */
+                    else nv = (unsigned char)(ca_neighbours(x, y, 1) == 2);
+                    break;
+                }
+                case CA_CYCLIC: {
+                    unsigned char want = (unsigned char)((v + 1) % CA_CYCLIC_STATES);
+                    nv = ca_neighbours(x, y, want) > 0 ? want : v;
+                    break;
+                }
+                default:
+                    break;
+            }
+            g_ca_scratch[idx] = nv;
+            if (nv) live++;
+        }
+    }
+
+    if (memcmp(g_ca_scratch, g_ca_grid, (size_t)g_ca_total) == 0) {
+        g_ca_stale++;
+    } else {
+        g_ca_stale = 0;
+    }
+    memcpy(g_ca_grid, g_ca_scratch, (size_t)g_ca_total);
+
+    /* A 12-wide torus settles into still lifes quickly - top it back up from
+     * entropy rather than freezing for the rest of the run. */
+    if (live == 0 || g_ca_stale >= 2) {
+        ca_sprinkle(CA_SEED_PCT / 2);
+        g_ca_stale = 0;
+    }
+}
+
+/* Called once per frame before any row is filled. */
+static void ca_begin_frame(int rows, int cols) {
+    if (g_ca_kind == CA_OFF) return;
+
+    if (rows < 1) rows = 1;
+    if (rows > CA_ROWS_MAX) rows = CA_ROWS_MAX;
+    if (cols < 1) cols = 1;
+    if (cols > CA_COLS_MAX) cols = CA_COLS_MAX;
+
+    if (!g_ca_ready || rows != g_ca_rows || cols != g_ca_cols) {
+        g_ca_rows = rows;
+        g_ca_cols = cols;
+        g_ca_total = rows * cols;
+        g_ca_stale = 0;
+        ca_seed();
+        ca_shuffle_order();
+        memset(g_ca_shown, 0, sizeof(g_ca_shown));
+        g_ca_revealed = 0;
+        g_ca_reveal_step = (g_ca_total + CA_REVEAL_FRAMES - 1) / CA_REVEAL_FRAMES;
+        if (g_ca_reveal_step < 1) g_ca_reveal_step = 1;
+        g_ca_ready = 1;
+        if (g_ca_instant) {
+            memset(g_ca_shown, 1, (size_t)g_ca_total);
+            g_ca_revealed = g_ca_total;
+        }
+        return;
+    }
+
+    if (g_ca_revealed < g_ca_total) {
+        int target = g_ca_revealed + g_ca_reveal_step;
+        if (target > g_ca_total) target = g_ca_total;
+        for (; g_ca_revealed < target; ++g_ca_revealed) {
+            g_ca_shown[g_ca_order[g_ca_revealed]] = 1;
+        }
+        return; /* hold the automaton until the field is populated */
+    }
+
+    ca_step();
+}
+
+static char ca_glyph(int idx, int x, int y, const char *chars, int charset_len) {
+    if (!g_ca_shown[idx]) return ' ';
+
+    unsigned char v = g_ca_grid[idx];
+
+    if (g_ca_kind == CA_CYCLIC) {
+        if (user_char) return v ? user_char : ' ';
+        return chars[v % (unsigned)charset_len];
+    }
+    if (!v) return ' ';
+    if (g_ca_kind == CA_BRAIN && v == 2) {
+        return user_char ? user_char : chars[charset_len - 1];
+    }
+    if (user_char) return user_char;
+
+    /* Live cells shimmer through the mode's charset without strobing. */
+    unsigned int h = (unsigned int)x * 73856093u
+                   ^ (unsigned int)y * 19349663u
+                   ^ (unsigned int)(g_frame_counter / 3u) * 83492791u;
+    return chars[h % (unsigned)charset_len];
+}
+
+/* Render one automaton row into `out`. Returns 0 when the automaton is not
+ * driving the field. */
+static int ca_fill_row(int line, char *out, int width) {
+    if (g_ca_kind == CA_OFF || !g_ca_ready) return 0;
+    if (line < 0 || line >= g_ca_rows) return 0;
+
+    const char *chars = (active_noise && active_noise->chars && *active_noise->chars)
+                      ? active_noise->chars : "@#%*&";
+    int charset_len = (int)strlen(chars);
+
+    for (int x = 0; x < width; ++x) {
+        out[x] = (x < g_ca_cols) ? ca_glyph(line * g_ca_cols + x, x, line, chars, charset_len)
+                                 : ' ';
+    }
+    out[width] = '\0';
+    return 1;
+}
+
 /*
  * Fill one glyph row:
  * - If the mode has a template, use it as a mask.
@@ -2791,6 +3157,10 @@ static void print_entropy_footer(int img_gap) {
 static void fill_noise_row(int line, char *out, int width) {
     if (!active_noise) {
         active_noise = &noise_sets[0];
+    }
+
+    if (ca_fill_row(line, out, width)) {
+        return;
     }
 
     const char *chars = active_noise->chars;
@@ -3214,6 +3584,8 @@ static void print_frame(int frame,
     int img_gap = have_image ? (IMG_PAD * 2 + img_cols) : 1; /* left/right pad + image lane */
     if (img_gap < 1) img_gap = 1;
 
+    ca_begin_frame(stat_count, SHAPE_COLS);
+
     for (int i = 0; i < stat_count; ++i) {
         const StatEntry *st = &stats[i];
         int palette_idx = i % 4;
@@ -3244,6 +3616,7 @@ int main(int argc, char **argv) {
     int noise_locked = 0;
     unsigned long duration_ms = 1800; /* default run ~1.8 seconds */
 	const char *cli_image_url = NULL;
+	const char *cli_ca = NULL;
 	int cli_fast = 0;
 	int cli_no_net_stats = 0;
 	AppConfig cfg;
@@ -3350,6 +3723,8 @@ int main(int argc, char **argv) {
             noise_locked = 1;
         } else if (strcmp(argv[i], "--char") == 0 && i + 1 < argc) {
             setenv("GLITCH_CHAR", argv[++i], 1);
+        } else if (strcmp(argv[i], "--ca") == 0 && i + 1 < argc) {
+            cli_ca = argv[++i];
 		} else if (strcmp(argv[i], "--image-url") == 0 && i + 1 < argc) {
 			cli_image_url = argv[++i];
 		} else if (strcmp(argv[i], "--fast") == 0) {
@@ -3424,6 +3799,13 @@ int main(int argc, char **argv) {
 
     init_noise_mode();
     init_symbol();
+
+    /* automaton mode: CLI > env > config (defaults to a per-run pick) */
+    const char *env_ca = getenv("GLITCH_CA");
+    g_ca_instant = once;
+    init_ca_mode(cli_ca ? cli_ca
+                        : (env_ca && *env_ca) ? env_ca
+                        : cfg.ca);
 
     const char *palette_img = (img_path && *img_path && access(img_path, R_OK) == 0) ? img_path : NULL;
     init_palette(palette_img);

@@ -287,6 +287,11 @@ STATS=distro,kernel,uptime,mem,ip4,pub4,disk,ports,cpu,entropy
 
 # Fast mode: skip network fetches and public IP/DNS/NTP stats (GLITCH_FAST=1 also works)
 # FAST=0
+
+# Cellular automaton driving the glyph field. The field populates cell by cell
+# in an entropy-derived random order, then the automaton runs.
+# random (per-run pick) | off | life | seeds | brain | cyclic | rule30 | rule90 | rule110 | rule184
+CA=random
 EOF
 fi
 

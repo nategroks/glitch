@@ -24,12 +24,12 @@ Dependencies
 
 2) Configuration + customization
 - Config lives in `~/.config/glitch/`.
-  - `glitch.config`: knobs for `NET_IMAGES` (1/0), `FETCH_SOURCE` (picsum|unsplash|reddit), `FETCH_COUNT`, `FETCH_MAX`, `LOCAL_IMAGES_DIR` or `GLITCH_VARIANT_DIR`, `IMAGE_URL`, `FAST`, `NET_STATS`, `STATS` (any 14 of distro,kernel,uptime,mem,host,user,shell,cpu,ip,ip4,ip6,pub4,pub6,dns,ntp,fs,disk,ports,entropy).
+  - `glitch.config`: knobs for `NET_IMAGES` (1/0), `FETCH_SOURCE` (picsum|unsplash|reddit), `FETCH_COUNT`, `FETCH_MAX`, `LOCAL_IMAGES_DIR` or `GLITCH_VARIANT_DIR`, `IMAGE_URL`, `FAST`, `NET_STATS`, `STATS` (any 14 of distro,kernel,uptime,mem,host,user,shell,cpu,ip,ip4,ip6,pub4,pub6,dns,ntp,fs,disk,ports,entropy), `CA` (cellular automaton: random|off|life|seeds|brain|cyclic|rule30|rule90|rule110|rule184).
   - `color.config`: set `BG1..BG4`, `FG_DIS`, `FG_KER`, `FG_UPT`, `FG_MEM`, `FG_PIPE`; rerun `./scripts/install.sh` after edits. Palette templates: `config/color.config.nord`, `.dracula`, `.high-contrast`, `.gruvbox`, `.grayscale`.
   - `shape.config`: set `SHAPE=gentoo|arch`; rerun `./scripts/install.sh`. For custom art, run `python3 scripts/spritegen.py my.png myshape > src/shape.h && ./scripts/install.sh`.
   - `variants/`: drop square PNGs named after noise modes (e.g., `sunset.png`, `sword.png`, `storm.png`). Lock one with `GLITCH_VARIANT=name` (also sets `GLITCH_NOISE=name`). Set `NET_IMAGES=0` to stay offline. `LOCAL_IMAGES_DIR` lets you point to another folder without moving files.
 - Palette without Python: `GLITCH_PALETTE=miami|sunset|neon|random ./scripts/install.sh` to bake colors; use `GLITCH_PALETTE=auto` to force image sampling when Pillow exists.
-- Stats/perf knobs at runtime: `GLITCH_SPEED=120`, `GLITCH_DURATION_MS=4000`, `GLITCH_NOISE=diamond`, `GLITCH_IMAGE_URL=https://...`, `GLITCH_FAST=1`, `GLITCH_NET_STATS=0`, `./glitch --once`, `./glitch --no-net-stats`.
+- Stats/perf knobs at runtime: `GLITCH_SPEED=120`, `GLITCH_DURATION_MS=4000`, `GLITCH_NOISE=diamond`, `GLITCH_CA=life`, `GLITCH_IMAGE_URL=https://...`, `GLITCH_FAST=1`, `GLITCH_NET_STATS=0`, `./glitch --once`, `./glitch --no-net-stats`.
 
 3) Helper scripts
 - Refresh PATH only: `./scripts/path.sh`.
@@ -41,6 +41,7 @@ Dependencies
 - Default: `./glitch`
 - Single frame: `./glitch --once`
 - Lock a variant/noise: `GLITCH_NOISE=diamond ./glitch`
+- Lock the automaton: `./glitch --ca rule110` (or `GLITCH_CA=rule110`); `--ca off` restores plain jitter noise
 - Speed/duration: `GLITCH_SPEED=120 GLITCH_DURATION_MS=4000 ./glitch`
 - Refresh images only (no render): `./glitch --fetch-only`
 
