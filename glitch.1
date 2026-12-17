@@ -38,11 +38,11 @@ glitch displays animated vaporwave\-styled system information.
 Show one frame and exit. The glyph field is drawn already populated.
 .TP
 .BI \-\-speed " ms"
-Delay between frames in milliseconds (default 50). Overrides
+Delay between frames in milliseconds, 1 or more (default 50). Overrides
 .BR GLITCH_SPEED .
 .TP
 .BI \-\-duration " ms"
-Total runtime in milliseconds; 0 runs until interrupted. By default the run
+Total runtime in milliseconds, 0 or more; 0 runs until interrupted. By default the run
 lasts until the wolf has howled, or about 1.8 seconds without her; a duration
 set here or in
 .B GLITCH_DURATION_MS
@@ -128,6 +128,25 @@ so
 .B \-\-char \-h
 still sets the glyph to
 .BR \-h .
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+A subcommand failed: no kernel randomness for
+.BR gen\-pass ,
+.B gen\-keyfile
+or
+.BR entropy ,
+or
+.B entropy\-cache
+could not write or read its file.
+.TP
+.B 2
+A bad command line: an unknown option, an argument that is not an option, or an
+option's value missing or not a number it takes. glitch says which on standard
+error and does nothing else.
 .SH ENVIRONMENT
 Command\-line options win over environment variables, which win over
 glitch.config, except where an entry says otherwise.
@@ -229,10 +248,10 @@ Settings; see CONFIGURATION.
 .I ~/.config/glitch/color.config
 The palette: BG1 to BG4 (backgrounds) and FG_DIS, FG_KER, FG_UPT, FG_MEM and
 FG_PIPE (text), one KEY=#RRGGBB per line; PRIMARY records the image a palette
-was taken from. glitch reads it only when it has no image to take a palette
-from, and rewrites it each time it takes one from an image, so hand edits last
-only while there is none. scripts/install.sh also builds it into the default
-colours.
+was taken from. Unless COLOR_CONFIG is set, glitch takes the palette from the
+image when there is one and rewrites this file with it, so hand edits last only
+while there is none; set COLOR_CONFIG, to this file or another, to keep a
+palette. scripts/install.sh also builds this file into the default colours.
 .TP
 .I ~/.config/glitch/shape.config
 SHAPE=gentoo or SHAPE=arch: the logo. Only scripts/install.sh reads it, when
@@ -279,8 +298,11 @@ downloads into it or prunes it. Wins over
 .BR GLITCH_VARIANT_DIR .
 .TP
 .B COLOR_CONFIG
-Read the palette from this file instead of
-.IR \%~/.config/glitch/color.config .
+Use the palette in this file instead of
+.I \%~/.config/glitch/color.config
+or one taken from an image, and never write to it. If it cannot be read,
+glitch says so on standard error and takes the palette from the image, still
+writing no palette file.
 .TP
 .B IMAGE_URL
 A PNG to download and show, as
@@ -315,11 +337,5 @@ shows n/a.
 make lean    : add native-tuned flags and strip symbols.
 .br
 make minimal : text-only build, disables curl fetch and kitty images.
-.SH BUGS
-When glitch takes a palette from an image it writes
-.IR \%~/.config/glitch/color.config ,
-even when COLOR_CONFIG names another file.
-.PP
-Unknown options are ignored without a message.
 .SH AUTHOR
 nate makes wares · nateolson.io

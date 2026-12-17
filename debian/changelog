@@ -14,6 +14,11 @@ glitch (1.5-1) unstable; urgency=medium
   * Fix --noise and GLITCH_VARIANT losing to the run's random variant pick;
     GLITCH_VARIANT now wins over GLITCH_NOISE whatever the directory order.
   * Add make check (tests/noise-variant.sh).
+  * COLOR_CONFIG wins over a palette sampled from an image, and glitch never
+    writes to it; a palette file it cannot read is reported.
+  * An unknown option, a stray argument, or a missing or non-numeric
+    --speed/--duration value is an error (exit status 2) rather than
+    silently ignored; --fetch now runs after all options are checked.
 
  -- Glitch Maintainers <maintainers@example.com>  Thu, 17 Dec 2026 00:00:00 +0000
 

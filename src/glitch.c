@@ -24,6 +24,7 @@
 #include <sys/random.h>
 #include <math.h>
 #include <ctype.h>
+#include <limits.h>
 #include <signal.h>
 
 #ifndef MINIMAL_BUILD
@@ -100,6 +101,7 @@ static const char *g_bg_defaults[4] = { BG1, BG2, BG3, BG4 };
 static const char *g_fg_defaults[5] = { FG_DIS, FG_KER, FG_UPT, FG_MEM, FG_PIPE };
 static size_t g_entropy_current = 0;
 static char g_color_config_path[512];
+static int g_color_config_set = 0; /* COLOR_CONFIG named the palette file */
 static int g_fast_mode = 0;
 static int g_net_stats_enabled = 1;
 static int g_allow_any_variant = 0;
@@ -761,8 +763,10 @@ static int load_palette_from_image(const char *image_path) {
     snprintf(config_lines[9], sizeof(config_lines[0]), "PRIMARY=%.240s", image_path);
     snprintf(g_palette_source, sizeof(g_palette_source), "%s", image_path);
 
+    /* remember the sampled palette in the default color.config, unless COLOR_CONFIG names
+     * the user's own palette file: then nothing is written */
     const char *home = getenv("HOME");
-    if (home && *home) {
+    if (home && *home && !g_color_config_set) {
         char cfg_path[512];
         snprintf(cfg_path, sizeof(cfg_path), "%s/.config/glitch/color.config", home);
         FILE *out = fopen(cfg_path, "w");
@@ -782,6 +786,15 @@ static int load_palette_from_image(const char *image_path) {
 static void init_palette(const char *image_path) {
     clear_palette();
 
+    /* A palette file named by COLOR_CONFIG wins over the image */
+    if (g_color_config_set) {
+        if (load_palette_from_config()) {
+            return;
+        }
+        fprintf(stderr, "glitch: COLOR_CONFIG: cannot read %s: %s\n", g_color_config_path,
+                strerror(errno));
+    }
+
     /* Try palette from the selected image first */
     if (image_path && access(image_path, R_OK) == 0) {
         if (getenv("GLITCH_DEBUG")) {
@@ -793,7 +806,7 @@ static void init_palette(const char *image_path) {
     }
 
     /* Fallback to user config */
-    if (load_palette_from_config()) {
+    if (!g_color_config_set && load_palette_from_config()) {
         return;
     }
 
@@ -2661,6 +2674,7 @@ static void load_app_config(AppConfig *cfg) {
         } else if (strcmp(key, "COLOR_CONFIG") == 0) {
             if (*val) {
                 snprintf(g_color_config_path, sizeof(g_color_config_path), "%s", val);
+                g_color_config_set = 1;
             }
 		} else if (strcmp(key, "IMAGE_URL") == 0) {
 			snprintf(cfg->image_url, sizeof(cfg->image_url), "%s", val);
@@ -4114,21 +4128,40 @@ static void print_usage(FILE *out) {
           "Settings live in ~/.config/glitch/; environment variables: man glitch\n", out);
 }
 
-/* --help or -h anywhere among the options (an option's own value aside). */
-static int wants_help(int argc, char **argv) {
+/* The options that take a value (--shape is read and ignored, for old scripts). */
+static int option_takes_value(const char *opt) {
     static const char *const takes_value[] = {
         "--speed", "--duration", "--shape", "--noise", "--char", "--ca", "--image-url",
     };
-    for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) return 1;
-        for (size_t k = 0; k < sizeof(takes_value) / sizeof(takes_value[0]); ++k) {
-            if (strcmp(argv[i], takes_value[k]) == 0) {
-                ++i;
-                break;
-            }
-        }
+    for (size_t k = 0; k < sizeof(takes_value) / sizeof(takes_value[0]); ++k) {
+        if (strcmp(opt, takes_value[k]) == 0) return 1;
     }
     return 0;
+}
+
+/* --help or -h anywhere among the options (an option's own value aside). */
+static int wants_help(int argc, char **argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) return 1;
+        if (option_takes_value(argv[i])) ++i;
+    }
+    return 0;
+}
+
+/* A bad command line: say what and where, point at --help, exit status 2. */
+static int usage_error(const char *what, const char *arg) {
+    fprintf(stderr, "glitch: %s '%s'\nTry 'glitch --help'.\n", what, arg);
+    return 2;
+}
+
+/* A whole decimal number in [lo, hi], or -1 (lo is never negative). */
+static long parse_count(const char *s, long lo, long hi) {
+    if (!s || !*s) return -1;
+    errno = 0;
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (errno != 0 || *end != '\0' || v < lo || v > hi) return -1;
+    return v;
 }
 
 /* A terminal that takes no escape sequences: TERM unset, empty or "dumb", as git and less read
@@ -4271,47 +4304,61 @@ int main(int argc, char **argv) {
         }
     }
 
-    /* args */
+    /* args: the subcommands have returned above, so everything here is an option. All of
+     * them are read before any is acted on, so a bad one stops glitch before it fetches. */
+    int cli_fetch = 0, cli_fetch_only = 0;
     for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--once") == 0) {
+        const char *opt = argv[i];
+        if (option_takes_value(opt) && i + 1 >= argc) {
+            return usage_error("missing value for option", opt);
+        }
+        if (strcmp(opt, "--once") == 0) {
             once = 1;
-        } else if (strcmp(argv[i], "--speed") == 0 && i + 1 < argc) {
-            int ms = atoi(argv[++i]);
-            if (ms > 0) {
-                delay = (useconds_t)ms * 1000;
-            }
-        } else if (strcmp(argv[i], "--duration") == 0 && i + 1 < argc) {
-            long ms = atol(argv[++i]);
-            if (ms >= 0) {
-                duration_ms = (unsigned long)ms;
-                duration_set = 1;
-            }
-        } else if (strcmp(argv[i], "--fetch") == 0 || strcmp(argv[i], "--fetch-only") == 0) {
-            run_fetcher(&cfg, 1);
-            if (strcmp(argv[i], "--fetch-only") == 0) {
-                printf("[+] fetched variants\n");
-                return 0;
-            }
-        } else if (strcmp(argv[i], "--shape") == 0 && i + 1 < argc) {
-            ++i; /* consumed, currently unused */
-        } else if (strcmp(argv[i], "--noise") == 0 && i + 1 < argc) {
+        } else if (strcmp(opt, "--speed") == 0) {
+            long ms = parse_count(argv[++i], 1, 4294967); /* ms * 1000 fits a useconds_t */
+            if (ms < 0) return usage_error("--speed takes milliseconds, 1 or more, not", argv[i]);
+            delay = (useconds_t)ms * 1000;
+        } else if (strcmp(opt, "--duration") == 0) {
+            long ms = parse_count(argv[++i], 0, LONG_MAX);
+            if (ms < 0) return usage_error("--duration takes milliseconds, 0 or more, not", argv[i]);
+            duration_ms = (unsigned long)ms;
+            duration_set = 1;
+        } else if (strcmp(opt, "--fetch") == 0) {
+            cli_fetch = 1;
+        } else if (strcmp(opt, "--fetch-only") == 0) {
+            cli_fetch = cli_fetch_only = 1;
+        } else if (strcmp(opt, "--shape") == 0) {
+            ++i; /* read and ignored, for old scripts */
+        } else if (strcmp(opt, "--noise") == 0) {
             setenv("GLITCH_NOISE", argv[++i], 1);
             unsetenv("GLITCH_VARIANT"); /* the option wins over the environment */
             noise_locked = 1;
-        } else if (strcmp(argv[i], "--char") == 0 && i + 1 < argc) {
+        } else if (strcmp(opt, "--char") == 0) {
             setenv("GLITCH_CHAR", argv[++i], 1);
-        } else if (strcmp(argv[i], "--ca") == 0 && i + 1 < argc) {
+        } else if (strcmp(opt, "--ca") == 0) {
             cli_ca = argv[++i];
-		} else if (strcmp(argv[i], "--image-url") == 0 && i + 1 < argc) {
-			cli_image_url = argv[++i];
-		} else if (strcmp(argv[i], "--no-wolf") == 0) {
-			cli_no_wolf = 1;
-		} else if (strcmp(argv[i], "--fast") == 0) {
-			cli_fast = 1;
-		} else if (strcmp(argv[i], "--no-net-stats") == 0) {
-			cli_no_net_stats = 1;
-		}
-	}
+        } else if (strcmp(opt, "--image-url") == 0) {
+            cli_image_url = argv[++i];
+        } else if (strcmp(opt, "--no-wolf") == 0) {
+            cli_no_wolf = 1;
+        } else if (strcmp(opt, "--fast") == 0) {
+            cli_fast = 1;
+        } else if (strcmp(opt, "--no-net-stats") == 0) {
+            cli_no_net_stats = 1;
+        } else if (opt[0] == '-' && opt[1] != '\0') {
+            return usage_error("unknown option", opt);
+        } else {
+            return usage_error("unexpected argument", opt);
+        }
+    }
+
+    if (cli_fetch) {
+        run_fetcher(&cfg, 1); /* asked for: even with --fast */
+        if (cli_fetch_only) {
+            printf("[+] fetched variants\n");
+            return 0;
+        }
+    }
 
     /* Nothing asked for (--noise, GLITCH_NOISE, GLITCH_VARIANT): pick a variant image at
      * random, and the noise set of the same name with it. After the options, so a random

@@ -43,9 +43,9 @@ minimal: CFLAGS+=-DMINIMAL_BUILD
 minimal: LIBS=-lpng -lz
 minimal: $(BIN)
 
-# offline: runs glitch --once in throwaway homes
+# offline: runs glitch in throwaway homes; every test runs, any failure fails the target
 check: $(BIN)
-	bash tests/noise-variant.sh ./$(BIN)
+	@fail=0; for t in tests/*.sh; do bash $$t ./$(BIN) || fail=1; done; exit $$fail
 
 clean:
 	rm -f $(BIN) $(OBJS) $(SRC_DIR)/colors.h $(SRC_DIR)/shape.h src/*.o glitch.o img.o
