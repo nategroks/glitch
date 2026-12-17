@@ -10,7 +10,7 @@ glitch (1.5-1) unstable; urgency=medium
   * Add -h/--help.
   * Print one plain-text frame when TERM is unset, empty or dumb.
   * Man page: document every option, environment variable, file and
-    glitch.config key; fix the SYNOPSIS spacing; list known bugs.
+    glitch.config key; fix the SYNOPSIS spacing.
   * Fix --noise and GLITCH_VARIANT losing to the run's random variant pick;
     GLITCH_VARIANT now wins over GLITCH_NOISE whatever the directory order.
   * Add make check (tests/noise-variant.sh).
@@ -19,6 +19,9 @@ glitch (1.5-1) unstable; urgency=medium
   * An unknown option, a stray argument, or a missing or non-numeric
     --speed/--duration value is an error (exit status 2) rather than
     silently ignored; --fetch now runs after all options are checked.
+  * Add _FORTIFY_SOURCE=2 only when neither the compiler nor the build
+    flags set a level, so it no longer lowers Ubuntu's and dpkg's level 3.
+  * README: add a Build from source section.
 
  -- Glitch Maintainers <maintainers@example.com>  Thu, 17 Dec 2026 00:00:00 +0000
 

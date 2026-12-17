@@ -6,7 +6,11 @@ LIBS     = -lpng -lz -lcurl
 # Hardening on by default; dpkg-buildflags (debian/rules) and the caller's
 # CPPFLAGS/CFLAGS/LDFLAGS are added on top, never replaced.
 WARN     = -Wall -Wextra -Wformat=2 -Wno-unused-parameter
-HARDEN   = -fstack-protector-strong -fPIE -D_FORTIFY_SOURCE=2
+# _FORTIFY_SOURCE=2 only where nobody chose a level yet: not the flags (dpkg-buildflags
+# gives 3) and not the compiler (Ubuntu's gcc defaults to 3 at -O2).
+# A later -D_FORTIFY_SOURCE=2 would silently lower those to 2.
+FORTIFY := $(if $(findstring _FORTIFY_SOURCE,$(CPPFLAGS) $(CFLAGS)),,$(if $(shell $(CC) $(CFLAGS) -dM -E -x c /dev/null 2>/dev/null | grep _FORTIFY_SOURCE),,-D_FORTIFY_SOURCE=2))
+HARDEN   = -fstack-protector-strong -fPIE $(FORTIFY)
 HARDEN_LD = -pie -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack
 
 SRC_DIR=src

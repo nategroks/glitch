@@ -20,10 +20,36 @@ Animated vaporwave system info with procedurally jittered ASCII, optional Kitty 
 - Suckless mindset: tiny C binary, few knobs, zero daemons. You can drop it into a fresh shell, even on constrained boxes, and it will still deliver a flashy fetch plus entropy helpers.
 
 ## Install
-1) Ensure deps: `cc`, `make`, `libpng`, `zlib`, `curl` (skip curl for `minimal`). Optional: Python 3 + Pillow for palette auto-sampling in `scripts/install.sh`. Note: the Glitch container no longer ships with Python; if you want auto-generated palettes there, install Python 3 + Pillow yourself or set `GLITCH_PALETTE=miami|sunset|neon|random` before running `./scripts/install.sh` to pick a baked-in vaporwave scheme.
+1) Ensure deps: `cc`, `make`, `libpng`, `zlib`, `curl` (skip curl for `minimal`); package names are under [Build from source](#build-from-source). Optional: Python 3 + Pillow for palette auto-sampling in `scripts/install.sh`. Note: the Glitch container no longer ships with Python; if you want auto-generated palettes there, install Python 3 + Pillow yourself or set `GLITCH_PALETTE=miami|sunset|neon|random` before running `./scripts/install.sh` to pick a baked-in vaporwave scheme.
 2) Build: `make` (or `make lean` for native-optimized, `make minimal` for text-only/offline).
 3) Run `./scripts/install.sh` once to scaffold configs, generate `colors.h`/`shape.h`, and seed variants. It also appends this repo to your PATH in `~/.bashrc` (run `source ~/.bashrc` after).
 4) Launch: `./glitch` (or `sudo cp glitch /usr/local/bin` if you want it globally).
+
+## Build from source
+Checked on Ubuntu 24.04 with gcc 13 and clang: a fresh clone builds with no warnings, and `make check` passes.
+
+1. Install the build dependencies.
+   - Debian/Ubuntu: `sudo apt install build-essential libpng-dev zlib1g-dev libcurl4-openssl-dev` (`make minimal` does not need libcurl).
+   - Other distros (package names not tested here): Fedora `gcc make libpng-devel zlib-devel libcurl-devel`; Arch `base-devel libpng zlib curl`.
+2. Build and test from the repo root:
+   ```bash
+   make              # or: make lean | make minimal  (see Build modes)
+   make check        # offline tests; each runs glitch in a throwaway home
+   ./glitch --once
+   ```
+   The binary runs without any config file. Until `~/.config/glitch/` exists, it uses built-in defaults.
+3. Install it one of three ways:
+   - **Installer:** `./scripts/install.sh` asks four questions and writes `~/.config/glitch/`. It rebuilds, then installs the man page to `~/.local/share/man/man1` and the TLDR entry. It also appends PATH and MANPATH lines to `~/.bashrc`, and rewrites the tracked `src/colors.h`/`src/shape.h` to match your palette and shape.
+   - **By hand, system-wide:**
+     ```bash
+     sudo install -m 755 glitch /usr/local/bin/glitch
+     sudo install -m 644 glitch.1 /usr/local/share/man/man1/glitch.1
+     ```
+   - **Debian package** (also needs `debhelper`): run `dpkg-buildpackage -us -uc -b`, then `sudo apt install ../glitch_1.5-1_amd64.deb`. The package build uses the distro's hardening flags and runs `make check`.
+
+Notes:
+- Hardening is on by default: stack protector, PIE, full RELRO, non-executable stack. `_FORTIFY_SOURCE=2` is added only when neither your compiler nor your flags already set a level (Ubuntu's gcc and dpkg use 3). Your `CPPFLAGS`/`CFLAGS`/`LDFLAGS` are added on top of these, never replaced.
+- `make clean` removes the generated `src/colors.h` and `src/shape.h`. The next `make` regenerates default ones, so git shows them as modified. `git checkout -- src/colors.h src/shape.h` restores the committed versions.
 
 ## Usage
 ```bash

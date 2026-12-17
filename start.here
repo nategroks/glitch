@@ -10,6 +10,7 @@ Repo layout
 Dependencies
 - Required: cc, make, libpng, zlib (curl too, unless you use `make minimal` / NET_IMAGES=0).
 - Optional: python3 + Pillow (auto palette sampling, fetch_variants.py, spritegen.py); tldr or tealdeer.
+- Package names, a build without the installer, and the Debian package: README, "Build from source".
 
 1) Install/build
 - From repo root: `./scripts/install.sh`
