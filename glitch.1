@@ -2,53 +2,130 @@
 .SH NAME
 glitch \- animated vaporwave system information
 .SH SYNOPSIS
-.B glitch
-.RI [ --once ]
-.RI [ --speed ms ]
-.RI [ --duration ms ]
-.RI [ --ca NAME ]
-.RI [ --no-wolf ]
-.br
-.B glitch
-.RB ( -h | --help )
-.br
-.B glitch gen-pass
+.SY glitch
+.OP \-\-once
+.OP \-\-speed ms
+.OP \-\-duration ms
+.OP \-\-ca name
+.OP \-\-noise name
+.OP \-\-char c
+.OP \-\-image\-url url
+.OP \-\-fast
+.OP \-\-no\-net\-stats
+.OP \-\-no\-wolf
+.RB [ \-\-fetch " | " \-\-fetch\-only ]
+.YS
+.SY glitch
+.BR \-h " | " \-\-help
+.YS
+.SY "glitch gen\-pass"
 .RI [ len ]
-.br
-.B glitch gen-keyfile
+.YS
+.SY "glitch gen\-keyfile"
 .RI [ bytes ]
-.br
-.B glitch entropy
+.YS
+.SY "glitch entropy"
 .RI [ bytes ]
-.br
-.B glitch entropy-cache
+.YS
+.SY "glitch entropy\-cache"
 .RI [ bytes ]
+.YS
 .SH DESCRIPTION
 glitch displays animated vaporwave\-styled system information.
 .SH OPTIONS
---once : show only one frame
-.br
---speed ms : set frame delay
-.br
---duration ms : set total runtime (0 disables cap)
-.br
---ca NAME : cellular automaton for the glyph field. One of off, random, life,
-seeds, brain, cyclic, rule30, rule90, rule110, rule184. The field populates one
-cell at a time in a random order drawn from the same entropy source as the
+.TP
+.B \-\-once
+Show one frame and exit. The glyph field is drawn already populated.
+.TP
+.BI \-\-speed " ms"
+Delay between frames in milliseconds (default 50). Overrides
+.BR GLITCH_SPEED .
+.TP
+.BI \-\-duration " ms"
+Total runtime in milliseconds; 0 runs until interrupted. By default the run
+lasts until the wolf has howled, or about 1.8 seconds without her; a duration
+set here or in
+.B GLITCH_DURATION_MS
+can cut her short.
+.TP
+.BI \-\-ca " name"
+Cellular automaton for the glyph field. One of off, random, life, seeds, brain,
+cyclic, rule30, rule90, rule110, rule184. The field populates one cell at a
+time in a random order drawn from the same entropy source as the
 .B entropy
-subcommand, then the automaton starts stepping. In a UTF-8 locale the field is
+subcommand, then the automaton starts stepping. In a UTF\-8 locale the field is
 drawn in braille dots (two across a cell, four down), coloured by age.
-.br
---no-wolf : leave out the white wolf. She gallops in across the field, stops in
-the image lane, rears and howls under a blinking pixel heart; kitty graphics
-terminals get her in pixels, other UTF-8 terminals in braille dots. The run lasts
-until she finishes unless a duration is set, and ends on her howl.
-.br
--h, --help : print a summary of the options and exit. An option's own value
-does not count, so
-.B --char -h
+Overrides
+.B GLITCH_CA
+and CA in glitch.config.
+.TP
+.BI \-\-noise " name"
+Lock the noise set the glyph field is drawn from, instead of one picked per
+run. One of default, signal, ritual, gate, drift, crown, chill, matrix, sunset, palm, gridwave, xmark, hash, dollar, jelly, spiral, diamond, sword, crosshair, veil, slashfall, backwash, rail, stripe01, pulse01, zed, xo, arrows, valve, tangle, artery, capillary, cascade, lattice, braid, vine, warp, fissure, branch, sluice, weave, storm, pulse, grid, zshape, qshape, hourshape, cross, apple, echo, spine, halo, flare, shard, tunnel, static, orbit, husk, core.
+An unknown name picks a set by hash, so the same name always gives the same set.
+Same as
+.BR GLITCH_NOISE .
+.TP
+.BI \-\-char " c"
+Draw the glyph field with the character
+.I c
+(its first byte) instead of the noise set's glyphs; the field stays in glyphs
+rather than braille dots. Same as
+.BR GLITCH_CHAR .
+.TP
+.BI \-\-image\-url " url"
+Download the PNG at
+.I url
+(https only), crop it square, keep it with the variant images and show it in
+the image lane on terminals with kitty graphics. Overrides
+.B GLITCH_IMAGE_URL
+and IMAGE_URL in glitch.config. Skipped with
+.BR \-\-fast .
+.TP
+.B \-\-fast
+Make no network calls: no variant refresh, no
+.B \-\-image\-url
+download, and the public address, DNS and NTP stats read
+.BR skip .
+An explicit
+.B \-\-fetch
+still fetches. Same as
+.B GLITCH_FAST=1
+or FAST=1 in glitch.config.
+.TP
+.B \-\-no\-net\-stats
+Leave out the network stats: the public address, DNS and NTP stats read
+.BR skip .
+Same as
+.B GLITCH_NET_STATS=0
+or NET_STATS=0 in glitch.config.
+.TP
+.B \-\-no\-wolf
+Leave out the white wolf. She gallops in across the field, stops in the image
+lane, rears and howls under a blinking pixel heart; kitty graphics terminals get
+her in pixels, other UTF\-8 terminals in braille dots. The run lasts until she
+finishes unless a duration is set, and ends on her howl. Same as
+.B GLITCH_WOLF=0
+or WOLF=0 in glitch.config.
+.TP
+.B \-\-fetch
+Download fresh variant images now, whatever their age (normally at most every
+six hours), then run. Needs NET_IMAGES=1 in glitch.config, and does nothing
+while a custom variant directory is set
+.RB ( GLITCH_VARIANT_DIR
+or LOCAL_IMAGES_DIR).
+.TP
+.B \-\-fetch\-only
+As
+.BR \-\-fetch ,
+then exit without drawing.
+.TP
+.BR \-h ", " \-\-help
+Print a summary of the options and exit. An option's own value does not count,
+so
+.B \-\-char \-h
 still sets the glyph to
-.BR -h .
+.BR \-h .
 .SH ENVIRONMENT
 TERM : when unset, empty or
 .BR dumb ,
@@ -61,7 +138,7 @@ GLITCH_DURATION_MS : total runtime in ms
 .br
 GLITCH_VARIANT / GLITCH_NOISE : lock image/noise mode
 .br
-GLITCH_CA : lock the automaton mode (same values as --ca)
+GLITCH_CA : lock the automaton mode (same values as \-\-ca)
 .br
 GLITCH_DOTS : auto, 1 or 0; braille-dot field (auto follows the locale)
 .br
