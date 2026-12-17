@@ -21,7 +21,7 @@ SRCS=$(SRC_DIR)/glitch.c $(SRC_DIR)/img.c $(SRC_DIR)/wolf.c $(SRC_DIR)/wolfart.c
 OBJS=$(patsubst $(SRC_DIR)/%.c,$(OBJ_DIR)/%.o,$(SRCS))
 HDRS=$(wildcard $(SRC_DIR)/*.h)
 
-.PHONY: clean lean minimal
+.PHONY: clean lean minimal check
 
 $(BIN): $(OBJS)
 	$(CC) $(CFLAGS) $(HARDEN) -o $@ $(OBJS) $(LDFLAGS) $(HARDEN_LD) -lm $(LIBS)
@@ -42,6 +42,10 @@ lean: $(BIN)
 minimal: CFLAGS+=-DMINIMAL_BUILD
 minimal: LIBS=-lpng -lz
 minimal: $(BIN)
+
+# offline: runs glitch --once in throwaway homes
+check: $(BIN)
+	bash tests/noise-variant.sh ./$(BIN)
 
 clean:
 	rm -f $(BIN) $(OBJS) $(SRC_DIR)/colors.h $(SRC_DIR)/shape.h src/*.o glitch.o img.o

@@ -2745,6 +2745,8 @@ static int select_variant_image(int noise_locked, char *img_buf, size_t buf_size
     struct Cand noise_matches[128];
     struct Cand any_matches[256];
     int noise_count = 0, any_count = 0;
+    char noise_hit_path[1024] = {0};
+    int noise_hit = 0;
 
     DIR *d = opendir(variant_dir);
     if (!d) return 0;
@@ -2779,14 +2781,20 @@ static int select_variant_image(int noise_locked, char *img_buf, size_t buf_size
                 closedir(d);
                 return 1;
             }
-            if (forced_noise && *forced_noise && strcmp(base, forced_noise) == 0 && noise_locked) {
-                snprintf(img_buf, buf_size, "%s/%s", variant_dir, ent->d_name);
-                closedir(d);
-                return 1;
+            if (forced_noise && *forced_noise && strcmp(base, forced_noise) == 0 && noise_locked &&
+                !noise_hit) {
+                /* keep looking: GLITCH_VARIANT, if set, wins wherever it is listed */
+                snprintf(noise_hit_path, sizeof(noise_hit_path), "%s/%s", variant_dir, ent->d_name);
+                noise_hit = 1;
             }
         }
     }
     closedir(d);
+
+    if (noise_hit) {
+        snprintf(img_buf, buf_size, "%s", noise_hit_path);
+        return 1;
+    }
 
     if (noise_count > 0 && !noise_locked) {
         int idx = rng_range(noise_count);
@@ -4218,23 +4226,6 @@ int main(int argc, char **argv) {
         noise_locked = 1;
     }
 
-    char chosen_variant_path[1024] = {0};
-    if (!noise_locked) {
-        char variant_name[256] = {0};
-        if (choose_random_variant(variant_name, sizeof(variant_name), chosen_variant_path, sizeof(chosen_variant_path))) {
-            /* strip .png for GLITCH_NOISE/VARIANT */
-            char base[256] = {0};
-            snprintf(base, sizeof(base), "%s", variant_name);
-            char *dot = strrchr(base, '.');
-            if (dot) *dot = '\0';
-            if (*base) {
-                setenv("GLITCH_NOISE", base, 1);
-                setenv("GLITCH_VARIANT", base, 1);
-                noise_locked = 1;
-            }
-        }
-    }
-
     /* env override for speed */
     char *env = getenv("GLITCH_SPEED");
     if (env) {
@@ -4305,6 +4296,7 @@ int main(int argc, char **argv) {
             ++i; /* consumed, currently unused */
         } else if (strcmp(argv[i], "--noise") == 0 && i + 1 < argc) {
             setenv("GLITCH_NOISE", argv[++i], 1);
+            unsetenv("GLITCH_VARIANT"); /* the option wins over the environment */
             noise_locked = 1;
         } else if (strcmp(argv[i], "--char") == 0 && i + 1 < argc) {
             setenv("GLITCH_CHAR", argv[++i], 1);
@@ -4320,6 +4312,27 @@ int main(int argc, char **argv) {
 			cli_no_net_stats = 1;
 		}
 	}
+
+    /* Nothing asked for (--noise, GLITCH_NOISE, GLITCH_VARIANT): pick a variant image at
+     * random, and the noise set of the same name with it. After the options, so a random
+     * pick never overrides one the user made. */
+    char chosen_variant_path[1024] = {0};
+    const char *env_variant = getenv("GLITCH_VARIANT");
+    if (!noise_locked && !(env_variant && *env_variant)) {
+        char variant_name[256] = {0};
+        if (choose_random_variant(variant_name, sizeof(variant_name), chosen_variant_path, sizeof(chosen_variant_path))) {
+            /* strip .png for GLITCH_NOISE/VARIANT */
+            char base[256] = {0};
+            snprintf(base, sizeof(base), "%s", variant_name);
+            char *dot = strrchr(base, '.');
+            if (dot) *dot = '\0';
+            if (*base) {
+                setenv("GLITCH_NOISE", base, 1);
+                setenv("GLITCH_VARIANT", base, 1);
+                noise_locked = 1;
+            }
+        }
+    }
 
 	/* fast mode from env/config/cli */
 	if (cfg.fast) g_fast_mode = 1;

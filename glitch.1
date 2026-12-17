@@ -63,7 +63,10 @@ and CA in glitch.config.
 Lock the noise set the glyph field is drawn from, instead of one picked per
 run. One of default, signal, ritual, gate, drift, crown, chill, matrix, sunset, palm, gridwave, xmark, hash, dollar, jelly, spiral, diamond, sword, crosshair, veil, slashfall, backwash, rail, stripe01, pulse01, zed, xo, arrows, valve, tangle, artery, capillary, cascade, lattice, braid, vine, warp, fissure, branch, sluice, weave, storm, pulse, grid, zshape, qshape, hourshape, cross, apple, echo, spine, halo, flare, shard, tunnel, static, orbit, husk, core.
 An unknown name picks a set by hash, so the same name always gives the same set.
-See BUGS.
+A variant image of the same name, if there is one, is shown with it. Wins over
+.B GLITCH_NOISE
+and
+.BR GLITCH_VARIANT .
 .TP
 .BI \-\-char " c"
 Draw the glyph field with the character
@@ -185,7 +188,8 @@ Lock the noise set (names as for
 .TP
 .B GLITCH_VARIANT
 The name of a PNG in the variant directory, without .png: show it and lock the
-noise set to the same name. See BUGS.
+noise set to the same name. Wins over
+.BR GLITCH_NOISE .
 .TP
 .B GLITCH_VARIANT_DIR
 Take variant images from this directory instead of
@@ -312,17 +316,6 @@ make lean    : add native-tuned flags and strip symbols.
 .br
 make minimal : text-only build, disables curl fetch and kitty images.
 .SH BUGS
-.B \-\-noise
-loses to the variant image picked for the run whenever the variant directory
-holds PNGs, which it does by default;
-.B GLITCH_NOISE
-works.
-.PP
-.B GLITCH_VARIANT
-has no effect unless
-.B GLITCH_NOISE
-is set too.
-.PP
 When glitch takes a palette from an image it writes
 .IR \%~/.config/glitch/color.config ,
 even when COLOR_CONFIG names another file.
