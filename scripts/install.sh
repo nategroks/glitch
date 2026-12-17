@@ -673,6 +673,10 @@ mkdir -p "$DOCS_DIR"
 > Configurable shapes and colors via `~/.config/glitch/`.
 > More information: `man glitch`.
 
+- Show the options:
+
+`glitch --help`
+
 - Run with default animation:
 
 `glitch`

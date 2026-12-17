@@ -7,6 +7,8 @@ glitch (1.5-1) unstable; urgency=medium
   * Draw the automaton in braille dots with an age colour ramp.
   * Add the white wolf: run, rest and howl with a blinking heart.
   * Fix runs ending early when the elapsed-time sum wrapped.
+  * Add -h/--help.
+  * Print one plain-text frame when TERM is unset, empty or dumb.
 
  -- Glitch Maintainers <maintainers@example.com>  Thu, 17 Dec 2026 00:00:00 +0000
 

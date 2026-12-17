@@ -4,6 +4,10 @@
 > Configurable shapes and colors via `~/.config/glitch/`.
 > More information: `man glitch`.
 
+- Show the options:
+
+`glitch --help`
+
 - Run with default animation:
 
 `glitch`
@@ -31,6 +35,10 @@
 - Leave out the wolf (she runs, rears and howls in the image lane by default):
 
 `glitch --no-wolf`
+
+- Print one plain-text frame (no colours or animation), e.g. for a log or a dumb terminal:
+
+`TERM=dumb glitch`
 
 - Rebuild with new shape or colors after editing config:
 

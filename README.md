@@ -28,7 +28,7 @@ Animated vaporwave system info with procedurally jittered ASCII, optional Kitty 
 ## Usage
 ```bash
 # main animation
-./glitch [--once] [--speed ms] [--duration ms] [--fetch|--fetch-only] [--noise NAME] [--ca NAME] [--char X] [--image-url URL] [--fast] [--no-net-stats] [--no-wolf]
+./glitch [--once] [--speed ms] [--duration ms] [--fetch|--fetch-only] [--noise NAME] [--ca NAME] [--char X] [--image-url URL] [--fast] [--no-net-stats] [--no-wolf] [-h|--help]
 
 # entropy / encryption helpers
 ./glitch entropy [bytes]        # raw entropy bytes (default 32)
@@ -36,7 +36,7 @@ Animated vaporwave system info with procedurally jittered ASCII, optional Kitty 
 ./glitch gen-pass [len]         # high-entropy passphrase (default 48, min 12, max 96)
 ./glitch gen-keyfile [bytes]    # keyfile material (default 64, 16-4096 bytes)
 ```
-Flags: `--once` renders a single frame; `--speed ms` controls frame delay; `--duration ms` caps runtime (0 = no cap); `--fetch`/`--fetch-only` refresh variants immediately; `--noise NAME` locks a noise mode; `--ca NAME` locks the cellular automaton (`off` for plain jitter noise); `--char X` sets a custom glyph for the noise fill (and keeps the field in glyphs rather than dots); `--no-wolf` leaves the wolf out.
+Flags: `--once` renders a single frame; `--speed ms` controls frame delay; `--duration ms` caps runtime (0 = no cap); `--fetch`/`--fetch-only` refresh variants immediately; `--noise NAME` locks a noise mode; `--ca NAME` locks the cellular automaton (`off` for plain jitter noise); `--char X` sets a custom glyph for the noise fill (and keeps the field in glyphs rather than dots); `--no-wolf` leaves the wolf out; `-h`/`--help` prints the options and exits. With `TERM` unset, empty or `dumb`, glitch prints one frame of plain text (logo, stats and entropy bar; no colours, cursor moves, images or wolf) and exits.
 
 ## Configuration
 Configs live under `~/.config/glitch/` (auto-created by `scripts/install.sh`):

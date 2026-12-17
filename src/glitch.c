@@ -38,6 +38,7 @@
 #include "colors.h"
 #include "shape.h"   /* kept for future use (sprites / logos) */
 
+#define GLITCH_VERSION "1.5"
 #define FRAMES         1
 #define LINES          10
 #define MAX_STATS      14
@@ -4075,7 +4076,124 @@ static void on_stop_signal(int sig) {
     g_stop = 1;
 }
 
+/* ---------- --help, and terminals without escape sequences ---------- */
+
+static void print_usage(FILE *out) {
+    fputs("glitch " GLITCH_VERSION " - animated vaporwave system information\n"
+          "\n"
+          "Usage: glitch [options]\n"
+          "       glitch gen-pass [len] | gen-keyfile [bytes] | entropy [bytes] | entropy-cache [bytes]\n"
+          "\n"
+          "Options:\n"
+          "  --once            show one frame and exit\n"
+          "  --speed MS        frame delay in milliseconds (default 50)\n"
+          "  --duration MS     total runtime in milliseconds; 0 runs until Ctrl-C\n"
+          "                    (default: until the wolf has howled)\n"
+          "  --ca NAME         automaton for the glyph field: off, random, life, seeds,\n"
+          "                    brain, cyclic, rule30, rule90, rule110, rule184\n"
+          "  --no-wolf         leave out the white wolf\n"
+          "  --char C          draw the glyph field with the character C\n"
+          "  --noise NAME      lock the noise set\n"
+          "  --image-url URL   show the image at URL in the image lane (kitty graphics)\n"
+          "  --fast            skip network refreshes (variants, images)\n"
+          "  --no-net-stats    skip network stats\n"
+          "  --fetch           refresh the variant images, then run\n"
+          "  --fetch-only      refresh the variant images and exit\n"
+          "  -h, --help        show this help and exit\n"
+          "\n"
+          "With TERM unset, empty or \"dumb\", glitch prints one frame of plain text.\n"
+          "Settings live in ~/.config/glitch/; environment variables: man glitch\n", out);
+}
+
+/* --help or -h anywhere among the options (an option's own value aside). */
+static int wants_help(int argc, char **argv) {
+    static const char *const takes_value[] = {
+        "--speed", "--duration", "--shape", "--noise", "--char", "--ca", "--image-url",
+    };
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) return 1;
+        for (size_t k = 0; k < sizeof(takes_value) / sizeof(takes_value[0]); ++k) {
+            if (strcmp(argv[i], takes_value[k]) == 0) {
+                ++i;
+                break;
+            }
+        }
+    }
+    return 0;
+}
+
+/* A terminal that takes no escape sequences: TERM unset, empty or "dumb", as git and less read
+ * it. glitch then prints one frame of plain text and no colors, cursor moves or images. */
+static int term_is_dumb(void) {
+    const char *term = getenv("TERM");
+    return !term || !*term || strcmp(term, "dumb") == 0;
+}
+
+static void format_uptime_mem(const struct sysinfo *info, char *uptime_buf, size_t uptime_sz,
+                              char *mem_buf, size_t mem_sz) {
+    long uptime = info->uptime;
+    int days    = uptime / 86400;
+    int hours   = (uptime % 86400) / 3600;
+    int minutes = (uptime % 3600) / 60;
+
+    if (days > 0) {
+        snprintf(uptime_buf, uptime_sz, "%dd %dh %dm", days, hours, minutes);
+    } else if (hours > 0) {
+        snprintf(uptime_buf, uptime_sz, "%dh %dm", hours, minutes);
+    } else if (minutes > 0) {
+        snprintf(uptime_buf, uptime_sz, "%dm", minutes);
+    } else {
+        snprintf(uptime_buf, uptime_sz, "%lds", uptime);
+    }
+
+    unsigned long long total =
+        (unsigned long long)info->totalram * info->mem_unit;
+    unsigned long long free_mem =
+        (unsigned long long)(info->freeram + info->bufferram + info->freeswap) * info->mem_unit;
+
+    double used_gib  = (double)(total - free_mem) / 1073741824.0;
+    double total_gib = (double)total / 1073741824.0;
+
+    snprintf(mem_buf, mem_sz, "%.2f GiB / %.2f GiB", used_gib, total_gib);
+}
+
+/* The frame in plain text: the logo's shape in noise glyphs, the stats beside it, the entropy
+ * bar under them. */
+static void print_plain_frame(const StatEntry *stats, int stat_count) {
+    static const char glyphs[] = "@#%*&";
+    if (stat_count < 0) stat_count = 0;
+    if (stat_count > MAX_STATS) stat_count = MAX_STATS;
+    int own = user_char && isprint((unsigned char)user_char);
+    int label_w = 6;
+    for (int i = 0; i < stat_count; ++i) {
+        int n = (int)strlen(stats[i].label);
+        if (n > label_w) label_w = n;
+    }
+
+    for (int i = 0; i < stat_count; ++i) {
+        for (int x = 0; x < SHAPE_COLS; ++x) {
+            int inside = mask_inside(g_mask_shape, x, i, SHAPE_COLS, stat_count);
+            putchar(!inside ? ' ' : own ? user_char : glyphs[rng_range((int)sizeof(glyphs) - 1)]);
+        }
+        printf("  %-*s  | %s\n", label_w, stats[i].label, stats[i].value);
+    }
+
+    double pct = (double)g_entropy_current / (double)ENTROPY_TARGET_BYTES;
+    if (pct > 1.0) pct = 1.0;
+    enum { CELLS = 16 };
+    char bar[CELLS + 1];
+    int filled = (int)(pct * CELLS + 0.5);
+    for (int i = 0; i < CELLS; ++i) bar[i] = i < filled ? '#' : '-';
+    bar[CELLS] = '\0';
+    printf("%*s  ENTROPY:|_ [%s] %3d%%\n", SHAPE_COLS, "", bar, (int)(pct * 100.0 + 0.5));
+}
+
 int main(int argc, char **argv) {
+	if (wants_help(argc, argv)) {
+		print_usage(stdout);
+		return 0;
+	}
+
 	int once = 0;
     useconds_t delay = 50000; /* default 50ms */
     int noise_locked = 0;
@@ -4218,8 +4336,11 @@ int main(int argc, char **argv) {
 		g_net_stats_enabled = 0;
 	}
 
+    /* a dumb terminal gets one frame of plain text: no images, so nothing to fetch */
+    int plain = term_is_dumb();
+
     /* refresh variants if enabled */
-    if (!g_fast_mode) {
+    if (!g_fast_mode && !plain) {
         run_fetcher(&cfg, 0);
     }
 
@@ -4229,7 +4350,7 @@ int main(int argc, char **argv) {
     const char *image_url = cli_image_url ? cli_image_url
                            : (env_image_url && *env_image_url) ? env_image_url
                            : (cfg.image_url[0] ? cfg.image_url : NULL);
-    if (image_url && *image_url && !g_fast_mode) {
+    if (image_url && *image_url && !g_fast_mode && !plain) {
         if (!download_image_from_url(image_url, url_img_path, sizeof(url_img_path))) {
             if (getenv("GLITCH_DEBUG")) {
                 fprintf(stderr, "[glitch] failed to fetch image from %s\n", image_url);
@@ -4302,6 +4423,12 @@ int main(int argc, char **argv) {
     g_wolf_kitty = term_supports_kitty_images();
     g_wolf_enabled = want_wolf && (g_wolf_kitty || utf8);
 
+    /* a dumb terminal: no wolf, no image, plain text (below) */
+    if (plain) {
+        g_wolf_enabled = 0;
+        have_image = 0;
+    }
+
     /* Gather system info once per frame loop */
     struct utsname un;
     if (uname(&un) != 0) {
@@ -4360,38 +4487,23 @@ int main(int argc, char **argv) {
     }
     snprintf(kernel, sizeof(kernel), "%s", un.release);
 
-    /* hide cursor */
-    printf("\e[?25l");
-
     if (sysinfo(&info) != 0) {
         memset(&info, 0, sizeof(info));
     }
 
+    if (plain) {
+        format_uptime_mem(&info, uptime_buf, sizeof(uptime_buf), mem_buf, sizeof(mem_buf));
+        build_stats(&cfg, distro, kernel, uptime_buf, mem_buf, cpu_name, &un, stats, &stats_count);
+        print_plain_frame(stats, stats_count);
+        fflush(stdout);
+        return 0;
+    }
+
+    /* hide cursor */
+    printf("\e[?25l");
+
     if (once) {
-        long uptime = info.uptime;
-        int days    = uptime / 86400;
-        int hours   = (uptime % 86400) / 3600;
-        int minutes = (uptime % 3600) / 60;
-
-        if (days > 0) {
-            snprintf(uptime_buf, sizeof(uptime_buf), "%dd %dh %dm", days, hours, minutes);
-        } else if (hours > 0) {
-            snprintf(uptime_buf, sizeof(uptime_buf), "%dh %dm", hours, minutes);
-        } else if (minutes > 0) {
-            snprintf(uptime_buf, sizeof(uptime_buf), "%dm", minutes);
-        } else {
-            snprintf(uptime_buf, sizeof(uptime_buf), "%lds", uptime);
-        }
-
-        unsigned long long total =
-            (unsigned long long)info.totalram * info.mem_unit;
-        unsigned long long free_mem =
-            (unsigned long long)(info.freeram + info.bufferram + info.freeswap) * info.mem_unit;
-
-        double used_gib  = (double)(total - free_mem) / 1073741824.0;
-        double total_gib = (double)total / 1073741824.0;
-
-        snprintf(mem_buf, sizeof(mem_buf), "%.2f GiB / %.2f GiB", used_gib, total_gib);
+        format_uptime_mem(&info, uptime_buf, sizeof(uptime_buf), mem_buf, sizeof(mem_buf));
 
         build_stats(&cfg, distro, kernel, uptime_buf, mem_buf, cpu_name, &un, stats, &stats_count);
         int rows = frame_rows(stats_count);
@@ -4431,31 +4543,7 @@ int main(int argc, char **argv) {
             memset(&info, 0, sizeof(info));
         }
 
-        /* distro */
-        long uptime = info.uptime;
-        int days    = uptime / 86400;
-        int hours   = (uptime % 86400) / 3600;
-        int minutes = (uptime % 3600) / 60;
-
-        if (days > 0) {
-            snprintf(uptime_buf, sizeof(uptime_buf), "%dd %dh %dm", days, hours, minutes);
-        } else if (hours > 0) {
-            snprintf(uptime_buf, sizeof(uptime_buf), "%dh %dm", hours, minutes);
-        } else if (minutes > 0) {
-            snprintf(uptime_buf, sizeof(uptime_buf), "%dm", minutes);
-        } else {
-            snprintf(uptime_buf, sizeof(uptime_buf), "%lds", uptime);
-        }
-
-        unsigned long long total =
-            (unsigned long long)info.totalram * info.mem_unit;
-        unsigned long long free_mem =
-            (unsigned long long)(info.freeram + info.bufferram + info.freeswap) * info.mem_unit;
-
-        double used_gib  = (double)(total - free_mem) / 1073741824.0;
-        double total_gib = (double)total / 1073741824.0;
-
-        snprintf(mem_buf, sizeof(mem_buf), "%.2f GiB / %.2f GiB", used_gib, total_gib);
+        format_uptime_mem(&info, uptime_buf, sizeof(uptime_buf), mem_buf, sizeof(mem_buf));
 
         build_stats(&cfg, distro, kernel, uptime_buf, mem_buf, cpu_name, &un, stats, &stats_count);
         int rows = frame_rows(stats_count);

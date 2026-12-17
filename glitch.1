@@ -9,6 +9,9 @@ glitch \- animated vaporwave system information
 .RI [ --ca NAME ]
 .RI [ --no-wolf ]
 .br
+.B glitch
+.RB ( -h | --help )
+.br
 .B glitch gen-pass
 .RI [ len ]
 .br
@@ -40,7 +43,18 @@ drawn in braille dots (two across a cell, four down), coloured by age.
 the image lane, rears and howls under a blinking pixel heart; kitty graphics
 terminals get her in pixels, other UTF-8 terminals in braille dots. The run lasts
 until she finishes unless a duration is set, and ends on her howl.
+.br
+-h, --help : print a summary of the options and exit. An option's own value
+does not count, so
+.B --char -h
+still sets the glyph to
+.BR -h .
 .SH ENVIRONMENT
+TERM : when unset, empty or
+.BR dumb ,
+glitch prints one frame of plain text (logo, stats and entropy bar, no colours,
+cursor moves, images or wolf) and exits; the subcommands are unaffected.
+.br
 GLITCH_SPEED : frame delay in ms
 .br
 GLITCH_DURATION_MS : total runtime in ms
