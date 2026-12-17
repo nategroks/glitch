@@ -15,6 +15,7 @@ Then run:
   ./glitch
 """
 
+import re
 import sys
 from pathlib import Path
 
@@ -68,7 +69,10 @@ def main():
     print("#ifndef GLITCH_SHAPE_H")
     print("#define GLITCH_SHAPE_H")
     print()
-    print(f"/* Auto-generated from {input_path.name} as shape '{shape_name}' */")
+    # names go into a C comment: keep them to plain characters so they can't
+    # close the comment and inject code into shape.h
+    safe = lambda t: re.sub(r"[^A-Za-z0-9._ -]", "_", t)
+    print(f"/* Auto-generated from {safe(input_path.name)} as shape '{safe(shape_name)}' */")
     print()
 
     print(f'#define SHAPE1    "{rows[0]}"')

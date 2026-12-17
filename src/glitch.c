@@ -21,6 +21,7 @@
 #include <sys/types.h>
 #include <sys/statvfs.h>
 #include <sys/ioctl.h>
+#include <sys/random.h>
 #include <math.h>
 #include <ctype.h>
 
@@ -121,12 +122,21 @@ static void read_fs_usage(char *out, size_t out_sz);
 static void read_disk_usage(char *out, size_t out_sz);
 static void read_open_ports(char *out, size_t out_sz);
 
-static ssize_t urandom_fill(void *buf, size_t len) {
-    int fd = open("/dev/urandom", O_RDONLY);
-    if (fd < 0) return -1;
-    ssize_t n = read(fd, buf, len);
-    close(fd);
-    return n;
+/* Kernel randomness: getrandom(2), retried on EINTR and short reads.
+ * Returns 0 when all len bytes were filled, -1 otherwise. */
+static int kernel_random(void *buf, size_t len) {
+    unsigned char *b = (unsigned char *)buf;
+    while (len > 0) {
+        size_t want = len > 256 ? 256 : len;
+        ssize_t n = getrandom(b, want, 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        b += n;
+        len -= (size_t)n;
+    }
+    return 0;
 }
 
 static uint64_t rng_state = 0x9e3779b97f4a7c15ULL;
@@ -153,90 +163,157 @@ static int rng_range(int max) {
     return (int)(rng_u32() % (uint32_t)max);
 }
 
-static void fallback_rand(void *buf, size_t len) {
-    unsigned char *b = (unsigned char *)buf;
-    for (size_t i = 0; i < len; ++i) {
-        b[i] = (unsigned char)(rng_u32() & 0xFF);
-    }
-}
-
-
+/* Randomness for the animation only (noise, automaton seeds): kernel bytes
+ * when available, else the xorshift generator. Never use it for secrets. */
 static void get_random_bytes(void *buf, size_t len) {
-    if (urandom_fill(buf, len) != (ssize_t)len) {
-        fallback_rand(buf, len);
+    if (kernel_random(buf, len) != 0) {
+        unsigned char *b = (unsigned char *)buf;
+        for (size_t i = 0; i < len; ++i) b[i] = (unsigned char)(rng_u32() & 0xFF);
     }
 }
 
-static void gen_entropy_bytes(size_t len) {
+/* Randomness for secrets (entropy, passphrases, keyfiles): kernel bytes or
+ * nothing. There is no fallback; the caller exits with an error instead. */
+static int secret_random_bytes(void *buf, size_t len) {
+    if (kernel_random(buf, len) == 0) return 0;
+    fprintf(stderr, "glitch: no kernel randomness (getrandom: %s); refusing to make secrets\n",
+            strerror(errno));
+    return -1;
+}
+
+static int write_all(int fd, const void *buf, size_t len) {
+    const unsigned char *b = (const unsigned char *)buf;
+    while (len > 0) {
+        ssize_t n = write(fd, b, len);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        b += n;
+        len -= (size_t)n;
+    }
+    return 0;
+}
+
+/* Ends a secret-printing subcommand: 0 when stdout took every byte. */
+static int finish_stdout(void) {
+    if (fflush(stdout) != 0 || ferror(stdout)) {
+        fprintf(stderr, "glitch: write to stdout failed: %s\n", strerror(errno));
+        return 1;
+    }
+    return 0;
+}
+
+static int gen_entropy_bytes(size_t len) {
     unsigned char tmp[4096];
     while (len > 0) {
         size_t chunk = (len > sizeof(tmp)) ? sizeof(tmp) : len;
-        get_random_bytes(tmp, chunk);
-        fwrite(tmp, 1, chunk, stdout);
+        if (secret_random_bytes(tmp, chunk) != 0) return 1;
+        if (fwrite(tmp, 1, chunk, stdout) != chunk) break;
         len -= chunk;
     }
+    explicit_bzero(tmp, sizeof(tmp));
+    return finish_stdout();
 }
 
-static void gen_passphrase(int len) {
-    const char *alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*?-_=+:/";
-    size_t a_len = strlen(alphabet);
-    unsigned char buf[256];
-    if (len > (int)sizeof(buf)) len = (int)sizeof(buf);
-    get_random_bytes(buf, (size_t)len);
-    for (int i = 0; i < len; ++i) {
-        putchar(alphabet[buf[i] % a_len]);
+/* Characters drawn without modulo bias: bytes at or above the largest
+ * multiple of the alphabet size are thrown away and redrawn. */
+static int gen_passphrase(int len) {
+    static const char alphabet[] =
+        "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*?-_=+:/";
+    const unsigned a_len = (unsigned)(sizeof(alphabet) - 1);
+    const unsigned limit = 256u - (256u % a_len);
+    char out[128];
+    unsigned char pool[64];
+    size_t used = sizeof(pool);
+    if (len < 1) len = 1;
+    if (len > (int)sizeof(out) - 1) len = (int)sizeof(out) - 1;
+    for (int i = 0; i < len;) {
+        if (used == sizeof(pool)) {
+            if (secret_random_bytes(pool, sizeof(pool)) != 0) return 1;
+            used = 0;
+        }
+        unsigned v = pool[used++];
+        if (v >= limit) continue;
+        out[i++] = alphabet[v % a_len];
     }
-    putchar('\n');
+    out[len] = '\n';
+    fwrite(out, 1, (size_t)len + 1, stdout);
+    explicit_bzero(pool, sizeof(pool));
+    explicit_bzero(out, sizeof(out));
+    return finish_stdout();
 }
 
-static void write_entropy_file(const char *path, size_t len) {
-    unsigned char *buf = (unsigned char *)malloc(len);
-    if (!buf) return;
-    get_random_bytes(buf, len);
+/* Writes len fresh secret bytes to path, readable by the owner only:
+ * a new temp file (O_EXCL, never through a symlink), fsynced, then renamed
+ * over path. Returns 0 on success. */
+static int write_entropy_file(const char *path, size_t len) {
     char tmp_path[1024];
-    size_t need = strlen(path) + 4;
-    if (need >= sizeof(tmp_path)) {
-        free(buf);
-        return;
+    int n = snprintf(tmp_path, sizeof(tmp_path), "%s.%ld.tmp", path, (long)getpid());
+    if (n < 0 || (size_t)n >= sizeof(tmp_path)) return -1;
+    unsigned char *buf = (unsigned char *)malloc(len ? len : 1);
+    if (!buf) return -1;
+    int rc = -1;
+    if (secret_random_bytes(buf, len) == 0) {
+        int fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd >= 0) {
+            int ok = write_all(fd, buf, len) == 0 && fsync(fd) == 0;
+            if (close(fd) != 0) ok = 0;
+            if (ok && rename(tmp_path, path) == 0) rc = 0;
+            else unlink(tmp_path);
+        }
     }
-    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
-    FILE *f = fopen(tmp_path, "wb");
-    if (f) {
-        fwrite(buf, 1, len, f);
-        fclose(f);
-        rename(tmp_path, path);
-    }
+    explicit_bzero(buf, len);
     free(buf);
+    return rc;
 }
 
-static void entropy_cache(const char *home, size_t len) {
-    char path[1024];
-    snprintf(path, sizeof(path), "%s/.config/glitch/entropy.bin", home);
+static int entropy_cache(const char *home, size_t len) {
+    char dir[1024], path[1100];
+    int n = snprintf(dir, sizeof(dir), "%s/.config/glitch", home);
+    if (n < 0 || (size_t)n >= sizeof(dir)) return 1;
+    snprintf(path, sizeof(path), "%s/entropy.bin", dir);
+    if (mkdir(dir, 0700) != 0 && errno != EEXIST) {
+        fprintf(stderr, "glitch: cannot create %s: %s\n", dir, strerror(errno));
+        return 1;
+    }
 
     struct stat st;
     int need_refresh = 1;
-    if (stat(path, &st) == 0) {
+    if (lstat(path, &st) == 0) {
         time_t now = time(NULL);
-        if (st.st_size == (off_t)len && (now - st.st_mtime) < (time_t)(30 * 24 * 3600)) {
+        if (S_ISREG(st.st_mode) && st.st_uid == getuid() && (st.st_mode & 077) == 0 &&
+            st.st_size == (off_t)len && (now - st.st_mtime) < (time_t)(30 * 24 * 3600)) {
             need_refresh = 0;
         }
     }
-    if (need_refresh) {
-        write_entropy_file(path, len);
+    if (need_refresh && write_entropy_file(path, len) != 0) {
+        fprintf(stderr, "glitch: cannot write %s: %s\n", path, strerror(errno));
+        return 1;
     }
 
-    FILE *f = fopen(path, "rb");
-    if (!f) return;
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        fprintf(stderr, "glitch: cannot read %s: %s\n", path, strerror(errno));
+        return 1;
+    }
     unsigned char buf[4096];
     size_t remaining = len;
     while (remaining > 0) {
         size_t chunk = remaining > sizeof(buf) ? sizeof(buf) : remaining;
-        size_t n = fread(buf, 1, chunk, f);
-        if (n == 0) break;
-        fwrite(buf, 1, n, stdout);
-        remaining -= n;
+        ssize_t got = read(fd, buf, chunk);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) break;
+        fwrite(buf, 1, (size_t)got, stdout);
+        remaining -= (size_t)got;
     }
-    fclose(f);
+    close(fd);
+    explicit_bzero(buf, sizeof(buf));
+    if (remaining > 0) {
+        fprintf(stderr, "glitch: %s is shorter than expected\n", path);
+        return 1;
+    }
+    return finish_stdout();
 }
 
 static size_t update_entropy_progress(const char *home, size_t add_bytes, size_t target_bytes) {
@@ -758,6 +835,8 @@ typedef struct {
 	size_t cap;
 } MemBuf;
 
+#define DOWNLOAD_MAX (16u * 1024u * 1024u) /* bytes; larger downloads are dropped */
+
 static size_t
 curl_write_cb(void *ptr, size_t size, size_t nmemb, void *userdata)
 {
@@ -768,6 +847,10 @@ curl_write_cb(void *ptr, size_t size, size_t nmemb, void *userdata)
 
 	if (total == 0)
 		return 0;
+	if (size && total / size != nmemb)
+		return 0;
+	if (total > DOWNLOAD_MAX || b->len > DOWNLOAD_MAX - total)
+		return 0; /* over the cap: curl aborts the transfer */
 	if (b->len + total + 1 > b->cap) {
 		new_cap = (b->cap == 0) ? (total + 1024) : (b->cap * 2 + total);
 		p = realloc(b->data, new_cap);
@@ -802,7 +885,21 @@ download_url(const char *url, MemBuf *out)
 	if (!curl)
 		return 0;
 	curl_easy_setopt(curl, CURLOPT_URL, url);
+	/* https only, also after redirects: no file://, no plain-text downgrade */
+#if LIBCURL_VERSION_NUM >= 0x075500
+	curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+	curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+#else
+	curl_easy_setopt(curl, CURLOPT_PROTOCOLS, (long)CURLPROTO_HTTPS);
+	curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, (long)CURLPROTO_HTTPS);
+#endif
 	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+	curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
+	curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)DOWNLOAD_MAX);
+	curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
 	curl_easy_setopt(curl, CURLOPT_USERAGENT, "glitch-fetch/1.0");
 	curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout);
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 1L);
@@ -833,7 +930,7 @@ crop_square_rgba(const unsigned char *src, int w, int h,
 	if (!dst)
 		return 0;
 	for (y = 0; y < side; ++y) {
-		row = src + ((y0 + y) * w + x0) * 4;
+		row = src + ((size_t)(y0 + y) * (size_t)w + (size_t)x0) * 4;
 		memcpy(dst + (size_t)y * side * 4, row, (size_t)side * 4);
 	}
 	*out = dst;
@@ -853,6 +950,18 @@ ensure_dir(const char *path)
 		return 0;
 	}
 	return mkdir(path, 0755) == 0 || errno == EEXIST;
+}
+
+/* "img-" + 16 lowercase hex digits + ".png": the names save_variant_png gives. */
+static int
+is_fetched_name(const char *name, size_t len)
+{
+	if (len != 24 || strncmp(name, "img-", 4) != 0 || strcmp(name + 20, ".png") != 0)
+		return 0;
+	for (size_t i = 4; i < 20; ++i)
+		if (!isdigit((unsigned char)name[i]) && (name[i] < 'a' || name[i] > 'f'))
+			return 0;
+	return 1;
 }
 
 static int
@@ -879,10 +988,11 @@ prune_variants_dir(const char *dir, int max_files)
 	while ((ent = readdir(d)) != NULL &&
 	       count < (int)(sizeof(ents) / sizeof(ents[0]))) {
 		len = strlen(ent->d_name);
-		if (len < 5 || strcmp(ent->d_name + len - 4, ".png") != 0)
+		if (!is_fetched_name(ent->d_name, len))
+			continue; /* only ever delete what the fetcher saved */
+		if (snprintf(full, sizeof(full), "%s/%s", dir, ent->d_name) >= (int)sizeof(full))
 			continue;
-		snprintf(full, sizeof(full), "%s/%s", dir, ent->d_name);
-		if (stat(full, &st) != 0)
+		if (lstat(full, &st) != 0 || !S_ISREG(st.st_mode))
 			continue;
 		snprintf(ents[count].path, sizeof(ents[count].path), "%s", full);
 		ents[count].mtime = st.st_mtime;
@@ -1072,6 +1182,13 @@ run_fetcher(const AppConfig *cfg, int force_fetch)
 
         if (!cfg || !cfg->net_images)
                 return;
+        /* LOCAL_IMAGES_DIR / GLITCH_VARIANT_DIR hold the user's own pictures:
+           never download into them, never prune them */
+        {
+                const char *custom = getenv("GLITCH_VARIANT_DIR");
+                if (custom && *custom)
+                        return;
+        }
         dir = default_variant_dir(dir_buf, sizeof(dir_buf));
         if (!dir)
                 return;
@@ -1405,6 +1522,19 @@ static void read_fs_usage(char *out, size_t out_sz) {
     }
 }
 
+/* A reply from an IP echo service is shown only if it is an address: digits,
+ * hex, dots and colons. Anything else (an HTML error page, escape codes) is
+ * dropped rather than printed to the terminal. */
+static int looks_like_ip(const char *s) {
+    size_t n = 0;
+    if (!s || !*s) return 0;
+    for (; s[n]; ++n) {
+        if (n >= 45) return 0;
+        if (!isxdigit((unsigned char)s[n]) && s[n] != '.' && s[n] != ':') return 0;
+    }
+    return 1;
+}
+
 static void read_public_ip(int use_v6, char *out, size_t out_sz) {
 #ifdef MINIMAL_BUILD
 	(void)use_v6;
@@ -1425,9 +1555,7 @@ static void read_public_ip(int use_v6, char *out, size_t out_sz) {
     if (fp) {
         if (fgets(out, (int)out_sz, fp)) {
             trim_newline(out);
-            if (out[0] != '\0') {
-                ok = 1;
-            }
+            ok = looks_like_ip(out);
         }
         pclose(fp);
     }
@@ -1439,9 +1567,7 @@ static void read_public_ip(int use_v6, char *out, size_t out_sz) {
         if (fp) {
             if (fgets(out, (int)out_sz, fp)) {
                 trim_newline(out);
-                if (out[0] != '\0') {
-                    ok = 1;
-                }
+                ok = looks_like_ip(out);
             }
             pclose(fp);
         }
@@ -1474,7 +1600,12 @@ static void read_dns_servers(char *out, size_t out_sz) {
                 buf[pos++] = ',';
             }
             int n = snprintf(buf + pos, sizeof(buf) - pos, "%s", line);
-            if (n > 0) pos += (size_t)n;
+            if (n < 0 || (size_t)n >= sizeof(buf) - pos) {
+                pos = sizeof(buf) - 1; /* truncated: the buffer is full */
+                count++;
+                break;
+            }
+            pos += (size_t)n;
             count++;
             if (count >= 2) break;
         }
@@ -1497,7 +1628,12 @@ static void read_dns_servers(char *out, size_t out_sz) {
                     buf[pos++] = ',';
                 }
                 int n = snprintf(buf + pos, sizeof(buf) - pos, "%s", p);
-                if (n > 0) pos += (size_t)n;
+                if (n < 0 || (size_t)n >= sizeof(buf) - pos) {
+                    pos = sizeof(buf) - 1;
+                    count++;
+                    break;
+                }
+                pos += (size_t)n;
                 count++;
                 if (count >= 2) break; /* keep it short */
             }
@@ -1654,8 +1790,9 @@ read_open_ports(char *out, size_t out_sz)
 		if (pos && pos < sizeof(buf) - 1)
 			buf[pos++] = ',';
 		int n = snprintf(buf + pos, sizeof(buf) - pos, "%d", ports[i].port);
-		if (n > 0)
-			pos += (size_t)n;
+		if (n < 0 || (size_t)n >= sizeof(buf) - pos)
+			break;
+		pos += (size_t)n;
 	}
 
 	if (pos == 0)
@@ -3671,28 +3808,25 @@ int main(int argc, char **argv) {
         if (strcmp(argv[1], "entropy") == 0) {
             long n = (argc >= 3) ? atol(argv[2]) : 32;
             if (n < 0) n = 0;
-            gen_entropy_bytes((size_t)n);
-            return 0;
+            if (n > 1048576) n = 1048576;
+            return gen_entropy_bytes((size_t)n);
         } else if (strcmp(argv[1], "gen-pass") == 0) {
             int len = (argc >= 3) ? atoi(argv[2]) : 48;
             if (len < 12) len = 12;
             if (len > 96) len = 96;
-            gen_passphrase(len);
-            return 0;
+            return gen_passphrase(len);
         } else if (strcmp(argv[1], "gen-keyfile") == 0) {
             long n = (argc >= 3) ? atol(argv[2]) : 64;
             if (n < 16) n = 16;
             if (n > 4096) n = 4096;
-            gen_entropy_bytes((size_t)n);
-            return 0;
+            return gen_entropy_bytes((size_t)n);
         } else if (strcmp(argv[1], "entropy-cache") == 0) {
             const char *home = getenv("HOME");
             if (!home || !*home) return 1;
             long n = (argc >= 3) ? atol(argv[2]) : 2048;
             if (n < 64) n = 64;
             if (n > 8192) n = 8192;
-            entropy_cache(home, (size_t)n);
-            return 0;
+            return entropy_cache(home, (size_t)n);
         }
     }
 

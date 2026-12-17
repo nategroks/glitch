@@ -1,7 +1,13 @@
-CC=cc
-CFLAGS?=-O2 -Wall
-LDFLAGS?=
-LIBS=-lpng -lz -lcurl
+CC      ?= cc
+CFLAGS  ?= -O2
+LDFLAGS ?=
+LIBS     = -lpng -lz -lcurl
+
+# Hardening on by default; dpkg-buildflags (debian/rules) and the caller's
+# CPPFLAGS/CFLAGS/LDFLAGS are added on top, never replaced.
+WARN     = -Wall -Wextra -Wformat=2 -Wno-unused-parameter
+HARDEN   = -fstack-protector-strong -fPIE -D_FORTIFY_SOURCE=2
+HARDEN_LD = -pie -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack
 
 SRC_DIR=src
 OBJ_DIR=build
@@ -13,11 +19,12 @@ GEN_ASSETS=scripts/gen-default-assets.sh
 INCLUDES=-I$(SRC_DIR)
 SRCS=$(SRC_DIR)/glitch.c $(SRC_DIR)/img.c
 OBJS=$(patsubst $(SRC_DIR)/%.c,$(OBJ_DIR)/%.o,$(SRCS))
+HDRS=$(wildcard $(SRC_DIR)/*.h)
 
 .PHONY: clean lean minimal
 
-$(BIN): $(OBJS) $(SRC_DIR)/colors.h $(SRC_DIR)/shape.h
-	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $(OBJS) -lm $(LIBS) $(LDFLAGS)
+$(BIN): $(OBJS)
+	$(CC) $(CFLAGS) $(HARDEN) -o $@ $(OBJS) $(LDFLAGS) $(HARDEN_LD) -lm $(LIBS)
 
 $(SRC_DIR)/colors.h $(SRC_DIR)/shape.h: $(GEN_ASSETS)
 	$(GEN_ASSETS)
@@ -25,14 +32,14 @@ $(SRC_DIR)/colors.h $(SRC_DIR)/shape.h: $(GEN_ASSETS)
 $(OBJ_DIR):
 	mkdir -p $(OBJ_DIR)
 
-$(OBJ_DIR)/%.o: $(SRC_DIR)/%.c $(SRC_DIR)/img.h $(SRC_DIR)/xxhash.h $(SRC_DIR)/colors.h $(SRC_DIR)/shape.h | $(OBJ_DIR)
-	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
+$(OBJ_DIR)/%.o: $(SRC_DIR)/%.c $(HDRS) $(SRC_DIR)/colors.h $(SRC_DIR)/shape.h | $(OBJ_DIR)
+	$(CC) $(CPPFLAGS) $(INCLUDES) $(WARN) $(HARDEN) $(CFLAGS) -c $< -o $@
 
-lean: CFLAGS+=-O2 -pipe -march=native -fno-plt -Wall
+lean: CFLAGS+=-O2 -pipe -march=native -fno-plt
 lean: LDFLAGS+=-s
 lean: $(BIN)
 
-minimal: CFLAGS+=-DMINIMAL_BUILD -Wall
+minimal: CFLAGS+=-DMINIMAL_BUILD
 minimal: LIBS=-lpng -lz
 minimal: $(BIN)
 

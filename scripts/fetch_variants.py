@@ -21,19 +21,74 @@ import re
 import string
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Iterable, List, Optional, Tuple
 
 VARIANTS_DIR = Path.home() / ".config" / "glitch" / "variants"
+PREFIX = "fetched-"           # every file this script saves starts with this
+MAX_BYTES = 16 * 1024 * 1024  # largest download kept
+MAX_PIXELS = 24 * 1024 * 1024  # largest image decoded
+
+
+def printable(text: object) -> str:
+    """Text from the network, safe to print: no escape or control characters."""
+    return "".join(c if c.isprintable() else "?" for c in str(text))
 
 
 def log(msg: str) -> None:
-    sys.stdout.write(f"[+] {msg}\n")
+    sys.stdout.write(f"[+] {printable(msg)}\n")
 
 
 def warn(msg: str) -> None:
-    sys.stderr.write(f"[!] {msg}\n")
+    sys.stderr.write(f"[!] {printable(msg)}\n")
+
+
+def is_https(url: str) -> bool:
+    return isinstance(url, str) and url.lower().startswith("https://")
+
+
+class HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows redirects only to https URLs."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
+        if not is_https(newurl):
+            raise urllib.error.HTTPError(newurl, code, "redirect away from https refused", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+OPENER = urllib.request.build_opener(HttpsOnlyRedirect)
+
+
+def read_capped(url: str, headers: dict, timeout: int) -> bytes:
+    """GETs an https URL, giving up past MAX_BYTES or `timeout` seconds in all."""
+    if not is_https(url):
+        raise ValueError("only https URLs are fetched")
+    deadline = time.monotonic() + timeout
+    req = urllib.request.Request(url, headers=headers)
+    with OPENER.open(req, timeout=timeout) as resp:
+        chunks, total = [], 0
+        while True:
+            if time.monotonic() > deadline:
+                raise TimeoutError("download took too long")
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_BYTES:
+                raise ValueError("download larger than %d bytes" % MAX_BYTES)
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+
+def discard(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    except Exception as exc:  # noqa: BLE001
+        warn(f"could not remove {path}: {exc}")
 
 
 def sanitize_name(title: str, fallback: str) -> str:
@@ -46,9 +101,7 @@ def sanitize_name(title: str, fallback: str) -> str:
 
 def download(url: str, dest: Path, timeout: int = 15) -> bool:
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "glitch-variant-fetch/1.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = resp.read()
+        data = read_capped(url, {"User-Agent": "glitch-variant-fetch/1.0"}, timeout)
     except Exception as exc:  # noqa: BLE001
         warn(f"download failed {url}: {exc}")
         return False
@@ -75,6 +128,7 @@ def convert_to_png(path: Path) -> Optional[Path]:
         from PIL import Image  # type: ignore
     except Exception:
         return None
+    Image.MAX_IMAGE_PIXELS = MAX_PIXELS  # bigger images raise instead of decoding
 
     try:
         img = Image.open(path)
@@ -192,10 +246,8 @@ def fetch_reddit(count: int, subs: Iterable[str]) -> List[Tuple[str, str]]:
     urls = []
     for sub in subs:
         url = f"https://old.reddit.com/r/{sub}/top.json?limit=80&t=week"
-        req = urllib.request.Request(url, headers={"User-Agent": "glitch-variant-fetch/1.0"})
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                data = json.load(resp)
+            data = json.loads(read_capped(url, {"User-Agent": "glitch-variant-fetch/1.0"}, 15))
         except Exception as exc:  # noqa: BLE001
             warn(f"reddit fetch failed for r/{sub}: {exc}")
             continue
@@ -204,7 +256,7 @@ def fetch_reddit(count: int, subs: Iterable[str]) -> List[Tuple[str, str]]:
             post = child.get("data", {})
             link = post.get("url_overridden_by_dest") or post.get("url")
             title = post.get("title") or sub
-            if not link or not isinstance(link, str):
+            if not link or not isinstance(link, str) or not is_https(link):
                 continue
             if not any(link.lower().endswith(ext) for ext in (".png", ".jpg", ".jpeg", ".webp")):
                 continue
@@ -235,16 +287,12 @@ def fetch_unsplash(count: int) -> List[Tuple[str, str]]:
         return []
 
     url = f"https://api.unsplash.com/photos/random?count={count}"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Authorization": f"Client-ID {access_key}",
-            "User-Agent": "glitch-variant-fetch/1.0",
-        },
-    )
+    headers = {
+        "Authorization": f"Client-ID {access_key}",
+        "User-Agent": "glitch-variant-fetch/1.0",
+    }
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            data = json.load(resp)
+        data = json.loads(read_capped(url, headers, 20))
     except Exception as exc:  # noqa: BLE001
         warn(f"unsplash fetch failed: {exc}")
         return []
@@ -253,7 +301,7 @@ def fetch_unsplash(count: int) -> List[Tuple[str, str]]:
     for idx, item in enumerate(data if isinstance(data, list) else []):
         link = item.get("urls", {}).get("regular") or item.get("urls", {}).get("full")
         title = item.get("id") or f"unsplash-{idx}"
-        if link:
+        if link and is_https(link):
             urls.append((title, link))
     return urls[:count]
 
@@ -290,11 +338,20 @@ def main() -> None:
     VARIANTS_DIR.mkdir(parents=True, exist_ok=True)
     saved = 0
     for idx, (title, url) in enumerate(pairs, start=1):
-        name = sanitize_name(title, f"img-{idx}")
+        name = PREFIX + sanitize_name(title, f"img-{idx}")
         ext = pick_ext(url)
         dest = VARIANTS_DIR / f"{name}{ext}"
         if download(url, dest):
-            png_path = convert_to_png(dest) or dest
+            png_path = convert_to_png(dest)
+            if png_path is None:
+                # unreadable, or no Pillow to check it: keep only a real PNG
+                with open(dest, "rb") as f:
+                    is_png = f.read(8) == b"\x89PNG\r\n\x1a\n"
+                if dest.suffix != ".png" or not is_png:
+                    warn(f"dropped {dest.name}: not a PNG glitch can read")
+                    discard(dest)
+                    continue
+                png_path = dest
             # Apply square crop by default; circle only when requested; or skip with --no-mask.
             if args.circle_mask:
                 png_path = apply_circle_mask(png_path) or png_path
@@ -306,9 +363,12 @@ def main() -> None:
                 if saved >= args.count:
                     break
 
-    # Prune to max files
+    # Prune to max files: only what this script fetched, never a file the
+    # user dropped in (they name theirs after noise modes, e.g. sunset.png)
     if args.max_files > 0:
-        files = sorted(VARIANTS_DIR.glob("*.png"), key=lambda p: p.stat().st_mtime)
+        files = sorted((p for p in VARIANTS_DIR.glob(PREFIX + "*.png")
+                        if p.is_file() and not p.is_symlink()),
+                       key=lambda p: p.stat().st_mtime)
         if len(files) > args.max_files:
             for p in files[: len(files) - args.max_files]:
                 try:

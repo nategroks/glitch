@@ -299,6 +299,26 @@ fi
 # ---------------------------------------------------------------------------
 # Quick setup menus (palette, shape, stats, network)
 # ---------------------------------------------------------------------------
+
+# Reads KEY=VALUE lines from a config file into shell variables without
+# running it: only upper-case keys, one optional pair of surrounding quotes
+# stripped, nothing evaluated. (Sourcing would execute anything a value holds,
+# such as a file path with $(...) in it.)
+load_conf() {
+  local file="$1" line key val
+  [ -f "$file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ "$line" =~ ^[[:space:]]*([A-Z][A-Z0-9_]*)=(.*)$ ]] || continue
+    key="${BASH_REMATCH[1]}"
+    val="${BASH_REMATCH[2]}"
+    val="${val%$'\r'}"
+    if [[ "$val" =~ ^\"(.*)\"$ || "$val" =~ ^\'(.*)\'$ ]]; then
+      val="${BASH_REMATCH[1]}"
+    fi
+    printf -v "$key" '%s' "$val"
+  done < "$file"
+}
+
 echo "glitch installer — quick setup (press Enter to accept the [default])"
 
 # Palette ------------------------------------------------------------------
@@ -319,7 +339,7 @@ CHOSEN_PALETTE="${palette_opts[$((MENU_CHOICE - 1))]}"
 # Shape --------------------------------------------------------------------
 shape_opts=(gentoo arch)
 shape_default=1
-[ -f "$SHAPE_CFG" ] && . "$SHAPE_CFG" 2>/dev/null || true
+load_conf "$SHAPE_CFG"
 for i in "${!shape_opts[@]}"; do
   [ "${shape_opts[$i]}" = "${SHAPE:-}" ] && shape_default=$((i + 1))
 done
@@ -442,10 +462,8 @@ else
 fi
 
 # 2. Load config values
-# shellcheck source=/dev/null
-. "$SHAPE_CFG"
-# shellcheck source=/dev/null
-. "$COLOR_CFG"
+load_conf "$SHAPE_CFG"
+load_conf "$COLOR_CFG"
 
 : "${SHAPE:?SHAPE not set in $SHAPE_CFG}"
 
@@ -670,9 +688,12 @@ else
   echo "[*] tldr/tealdeer helper missing; left TLDR page at: $TLDR_PAGE"
 fi
 
-# 8. Ensure repo bin is on PATH
-if ! grep -Fq "$REPO_DIR" "$HOME/.bashrc" 2>/dev/null; then
-  echo "export PATH=\"$REPO_DIR:\$PATH\"" >> "$HOME/.bashrc"
+# 8. Ensure repo bin is on PATH (appended, so nothing in the repo can shadow
+#    system commands; the path is shell-quoted so odd characters stay inert)
+printf -v QUOTED_REPO '%q' "$REPO_DIR"
+PATH_LINE="export PATH=\"\$PATH\":$QUOTED_REPO"
+if ! grep -Fqx "$PATH_LINE" "$HOME/.bashrc" 2>/dev/null; then
+  printf '%s\n' "$PATH_LINE" >> "$HOME/.bashrc"
   echo "[+] Added glitch repo to PATH in ~/.bashrc"
 fi
 

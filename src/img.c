@@ -1,4 +1,5 @@
 #include <limits.h>
+#include <stdint.h>
 #include <png.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,23 +18,39 @@ png_read_mem(png_structp png, png_bytep out, png_size_t len)
 {
     struct mem_reader *r = png_get_io_ptr(png);
 
-    if (!r || r->pos + len > r->len)
+    if (!r || len > r->len - r->pos)
         png_error(png, "png mem underrun");
 
     memcpy(out, r->buf + r->pos, len);
     r->pos += len;
 }
 
+/* Bounds on what we will decode: images come from the network and from
+ * folders the user points us at, so a hostile header must not turn into a
+ * multi-gigabyte allocation or a wrapped size. */
+#define IMG_MAX_SIDE   8192u
+#define IMG_MAX_PIXELS (24u * 1024u * 1024u)
+#define IMG_MAX_CHUNK  (8u * 1024u * 1024u)
+
+static void
+limit_png(png_structp png)
+{
+    png_set_user_limits(png, IMG_MAX_SIDE, IMG_MAX_SIDE);
+    png_set_chunk_malloc_max(png, IMG_MAX_CHUNK);
+}
+
+/* Decodes into *slot (owned by the caller, so a libpng longjmp can't leak it). */
 static int
-decode_rgba(png_structp png, png_infop info, unsigned char **out_rgba, int *w, int *h)
+decode_rgba(png_structp png, png_infop info, unsigned char **slot, int *w, int *h)
 {
     png_uint_32 width, height;
     int bit_depth, color_type;
     png_size_t rowbytes;
-    unsigned char *pixels, *row;
+    unsigned char *row;
 
     png_get_IHDR(png, info, &width, &height, &bit_depth, &color_type, NULL, NULL, NULL);
-    if (!width || !height || width > (png_uint_32)INT_MAX || height > (png_uint_32)INT_MAX)
+    if (!width || !height || width > IMG_MAX_SIDE || height > IMG_MAX_SIDE ||
+        (size_t)width * height > IMG_MAX_PIXELS)
         return 0;
 
     if (bit_depth == 16)
@@ -52,19 +69,24 @@ decode_rgba(png_structp png, png_infop info, unsigned char **out_rgba, int *w, i
     png_set_interlace_handling(png);
     png_read_update_info(png, info);
 
+    /* every transform above ends in 8-bit RGBA: anything else is a surprise */
     rowbytes = png_get_rowbytes(png, info);
-    pixels = malloc(rowbytes * height);
-    if (!pixels)
+    if (rowbytes != (png_size_t)width * 4 || png_get_channels(png, info) != 4 ||
+        png_get_bit_depth(png, info) != 8)
+        return 0;
+    if (height > SIZE_MAX / rowbytes)
+        return 0;
+    *slot = malloc(rowbytes * height);
+    if (!*slot)
         return 0;
 
-    row = pixels;
+    row = *slot;
     for (png_uint_32 y = 0; y < height; ++y) {
         png_read_row(png, row, NULL);
         row += rowbytes;
     }
     png_read_end(png, info);
 
-    *out_rgba = pixels;
     *w = (int)width;
     *h = (int)height;
     return 1;
@@ -76,7 +98,9 @@ img_load_rgba(const char *path, unsigned char **out_rgba, int *w, int *h)
     png_structp png;
     png_infop info;
     FILE *fp;
-    int ok = 0;
+    unsigned char *volatile pixels = NULL;
+    unsigned char *slot = NULL;
+    volatile int ok = 0;
 
     if (!path || !out_rgba || !w || !h)
         return 0;
@@ -90,17 +114,28 @@ img_load_rgba(const char *path, unsigned char **out_rgba, int *w, int *h)
     if (!png || !info)
         goto done;
 
-    if (setjmp(png_jmpbuf(png)))
+    if (setjmp(png_jmpbuf(png))) {
+        ok = 0;
         goto done;
+    }
 
+    limit_png(png);
     png_init_io(png, fp);
     png_read_info(png, info);
-    ok = decode_rgba(png, info, out_rgba, w, h);
+    ok = decode_rgba(png, info, &slot, w, h);
+    pixels = slot;
 
 done:
+    if (!pixels)
+        pixels = slot;
     if (png || info)
         png_destroy_read_struct(&png, &info, NULL);
     fclose(fp);
+    if (ok) {
+        *out_rgba = pixels;
+    } else {
+        free(pixels);
+    }
     return ok;
 }
 
@@ -110,7 +145,8 @@ img_load_rgba_mem(const unsigned char *buf, int len, unsigned char **out_rgba, i
     png_structp png;
     png_infop info;
     struct mem_reader reader;
-    int ok = 0;
+    unsigned char *slot = NULL;
+    volatile int ok = 0;
 
     if (!buf || len <= 8 || !out_rgba || !w || !h)
         return 0;
@@ -124,19 +160,27 @@ img_load_rgba_mem(const unsigned char *buf, int len, unsigned char **out_rgba, i
 
     png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
     info = png ? png_create_info_struct(png) : NULL;
-    if (!png || !info)
-        return 0;
-
-    if (setjmp(png_jmpbuf(png))) {
+    if (!png || !info) {
         png_destroy_read_struct(&png, &info, NULL);
         return 0;
     }
 
+    if (setjmp(png_jmpbuf(png))) {
+        png_destroy_read_struct(&png, &info, NULL);
+        free(slot);
+        return 0;
+    }
+
+    limit_png(png);
     png_set_read_fn(png, &reader, png_read_mem);
     png_read_info(png, info);
-    ok = decode_rgba(png, info, out_rgba, w, h);
+    ok = decode_rgba(png, info, &slot, w, h);
     png_destroy_read_struct(&png, &info, NULL);
 
+    if (ok)
+        *out_rgba = slot;
+    else
+        free(slot);
     return ok;
 }
 
@@ -152,7 +196,7 @@ img_write_png(const char *path, int w, int h, const unsigned char *rgba)
     png_structp png;
     png_infop info;
     FILE *fp;
-    int ok = 0;
+    volatile int ok = 0;
 
     if (!path || !rgba || w <= 0 || h <= 0)
         return 0;
