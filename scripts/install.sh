@@ -301,9 +301,11 @@ fi
 # ---------------------------------------------------------------------------
 
 # Reads KEY=VALUE lines from a config file into shell variables without
-# running it: only upper-case keys, one optional pair of surrounding quotes
-# stripped, nothing evaluated. (Sourcing would execute anything a value holds,
-# such as a file path with $(...) in it.)
+# running it: only the keys this installer reads (so a line cannot replace
+# PATH, IFS and the like), one optional pair of surrounding quotes stripped,
+# nothing evaluated. (Sourcing would execute anything a value holds, such as
+# a file path with $(...) in it.)
+CONF_KEYS='^(SHAPE|BG[1-4]|FG_(DIS|KER|UPT|MEM|PIPE)|PRIMARY)$'
 load_conf() {
   local file="$1" line key val
   [ -f "$file" ] || return 0
@@ -311,6 +313,7 @@ load_conf() {
     [[ "$line" =~ ^[[:space:]]*([A-Z][A-Z0-9_]*)=(.*)$ ]] || continue
     key="${BASH_REMATCH[1]}"
     val="${BASH_REMATCH[2]}"
+    [[ "$key" =~ $CONF_KEYS ]] || continue
     val="${val%$'\r'}"
     if [[ "$val" =~ ^\"(.*)\"$ || "$val" =~ ^\'(.*)\'$ ]]; then
       val="${BASH_REMATCH[1]}"
@@ -482,7 +485,7 @@ FG_PIPE="${FG_PIPE:-#ffffff}"
 
 hex_to_rgb() {
   local hex="${1#\#}"
-  if [ ${#hex} -ne 6 ]; then
+  if ! [[ "$hex" =~ ^[0-9A-Fa-f]{6}$ ]]; then
     echo "255;255;255"
     return
   fi
@@ -645,9 +648,12 @@ if [ -f "$MAN_SRC" ]; then
   install -m 644 "$MAN_SRC" "$USER_MAN_DIR/glitch.1"
   echo "[+] Installed man page to $USER_MAN_DIR"
 
-  # Ensure ~/.local/share/man is in MANPATH via ~/.bashrc
-  if ! manpath 2>/dev/null | grep -q "$HOME/.local/share/man"; then
-    echo 'export MANPATH="$HOME/.local/share/man:$MANPATH"' >> "$HOME/.bashrc"
+  # Ensure ~/.local/share/man is in MANPATH via ~/.bashrc (once: the running
+  # shell's manpath doesn't see a line added by an earlier run until re-sourced)
+  MAN_LINE='export MANPATH="$HOME/.local/share/man:$MANPATH"'
+  if ! manpath 2>/dev/null | grep -q "$HOME/.local/share/man" &&
+     ! grep -Fqx "$MAN_LINE" "$HOME/.bashrc" 2>/dev/null; then
+    printf '%s\n' "$MAN_LINE" >> "$HOME/.bashrc"
     echo "[+] Added user manpath to ~/.bashrc"
     echo "    Run: source ~/.bashrc"
   fi
@@ -655,11 +661,12 @@ else
   echo "[!] glitch.1 not found — skipping man install."
 fi
 
-# 7. Install TLDR/tealdeer page if available
+# 7. Install TLDR/tealdeer page if available: the repo's own page; a minimal
+# one is written only when it is missing (never over the tracked page)
 TLDR_PAGE="$DOCS_DIR/tldr-glitch.md"
 
 mkdir -p "$DOCS_DIR"
-cat > "$TLDR_PAGE" <<'EOF'
+[ -f "$TLDR_PAGE" ] || cat > "$TLDR_PAGE" <<'EOF'
 # glitch
 
 > Animated vaporwave system information.
