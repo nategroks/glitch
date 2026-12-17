@@ -63,8 +63,7 @@ and CA in glitch.config.
 Lock the noise set the glyph field is drawn from, instead of one picked per
 run. One of default, signal, ritual, gate, drift, crown, chill, matrix, sunset, palm, gridwave, xmark, hash, dollar, jelly, spiral, diamond, sword, crosshair, veil, slashfall, backwash, rail, stripe01, pulse01, zed, xo, arrows, valve, tangle, artery, capillary, cascade, lattice, braid, vine, warp, fissure, branch, sluice, weave, storm, pulse, grid, zshape, qshape, hourshape, cross, apple, echo, spine, halo, flare, shard, tunnel, static, orbit, husk, core.
 An unknown name picks a set by hash, so the same name always gives the same set.
-Same as
-.BR GLITCH_NOISE .
+See BUGS.
 .TP
 .BI \-\-char " c"
 Draw the glyph field with the character
@@ -127,44 +126,207 @@ so
 still sets the glyph to
 .BR \-h .
 .SH ENVIRONMENT
-TERM : when unset, empty or
+Command\-line options win over environment variables, which win over
+glitch.config, except where an entry says otherwise.
+.TP
+.B TERM
+When unset, empty or
 .BR dumb ,
-glitch prints one frame of plain text (logo, stats and entropy bar, no colours,
-cursor moves, images or wolf) and exits; the subcommands are unaffected.
-.br
-GLITCH_SPEED : frame delay in ms
-.br
-GLITCH_DURATION_MS : total runtime in ms
-.br
-GLITCH_VARIANT / GLITCH_NOISE : lock image/noise mode
-.br
-GLITCH_CA : lock the automaton mode (same values as \-\-ca)
-.br
-GLITCH_DOTS : auto, 1 or 0; braille-dot field (auto follows the locale)
-.br
-GLITCH_WOLF : 1 or 0; the wolf (default 1)
-.br
-GLITCH_FORCE_KITTY : treat the terminal as kitty graphics capable
-.br
-GLITCH_VARIANT_DIR / LOCAL_IMAGES_DIR : custom variant directory
-.br
-GLITCH_DEBUG : emit palette and automaton debug logs
-.br
-COLOR_CONFIG : override path for color.config
+glitch prints one frame of plain text (logo, stats and entropy bar; no
+colours, cursor moves, images or wolf) and exits; the subcommands are
+unaffected. A value containing kitty, ghostty or wezterm turns on kitty
+graphics for the image lane and the wolf.
+.TP
+.B TERM_PROGRAM
+A value containing kitty, Ghostty or WezTerm also turns on kitty graphics.
+.TP
+.B GLITCH_FORCE_KITTY
+Set to any value, even 0, to turn on kitty graphics whatever the terminal.
+.TP
+.BR LC_ALL ", " LC_CTYPE ", " LANG
+The first of these that is set decides whether the locale is UTF\-8, which the
+braille\-dot field and the braille wolf need.
+.TP
+.B COLUMNS
+The width of the entropy bar line when standard output is not a terminal
+(default 80).
+.TP
+.B HOME
+Where
+.I \%~/.config/glitch
+is. Without it glitch reads no settings and keeps no files.
+.TP
+.BR USER ", " SHELL
+The values of the user and shell stats
+.RB ( unknown
+when unset).
+.TP
+.B GLITCH_SPEED
+Delay between frames in milliseconds, as
+.BR \-\-speed .
+.TP
+.B GLITCH_DURATION_MS
+Total runtime in milliseconds, as
+.BR \-\-duration .
+.TP
+.B GLITCH_CA
+The automaton mode, as
+.BR \-\-ca .
+.TP
+.B GLITCH_DOTS
+auto, 1 or 0: draw the field in braille dots; auto follows the locale.
+.TP
+.B GLITCH_WOLF
+1 or 0: the wolf.
+.TP
+.B GLITCH_NOISE
+Lock the noise set (names as for
+.BR \-\-noise ).
+.TP
+.B GLITCH_VARIANT
+The name of a PNG in the variant directory, without .png: show it and lock the
+noise set to the same name. See BUGS.
+.TP
+.B GLITCH_VARIANT_DIR
+Take variant images from this directory instead of
+.IR \%~/.config/glitch/variants ;
+glitch never downloads into it or prunes it. LOCAL_IMAGES_DIR in glitch.config
+wins over it.
+.TP
+.B GLITCH_IMAGE_PATH
+A PNG to show, and to take the palette from, when there is no
+.B \-\-image\-url
+image and no variant image.
+.TP
+.B GLITCH_IMAGE_URL
+A PNG to download and show, as
+.BR \-\-image\-url .
+.TP
+.B GLITCH_CHAR
+The glyph for the field, as
+.BR \-\-char .
+.TP
+.B GLITCH_FAST
+A nonzero number: as
+.BR \-\-fast .
+It cannot turn off FAST=1 in glitch.config.
+.TP
+.B GLITCH_NET_STATS
+1 or 0: the network stats; 0 is as
+.BR \-\-no\-net\-stats .
+.TP
+.B GLITCH_DEBUG
+Set to any value: palette and automaton debug messages on standard error.
 .SH FILES
-~/.config/glitch/shape.config  
-~/.config/glitch/color.config  
-~/.config/glitch/glitch.config  
-~/.config/glitch/entropy.bin  
-.SH CONFIG
-glitch.config keys:
-.br
-NET_IMAGES, FETCH_SOURCE, FETCH_COUNT, FETCH_MAX, LOCAL_IMAGES_DIR, COLOR_CONFIG (path to color.config), STATS (comma list), CA (automaton mode), DOTS (auto|1|0), WOLF (1|0).
-.br
-color.config: hex keys BG1..BG4, FG_DIS/FG_KER/FG_UPT/FG_MEM/FG_PIPE, optional PRIMARY note.
+.TP
+.I ~/.config/glitch/glitch.config
+Settings; see CONFIGURATION.
+.TP
+.I ~/.config/glitch/color.config
+The palette: BG1 to BG4 (backgrounds) and FG_DIS, FG_KER, FG_UPT, FG_MEM and
+FG_PIPE (text), one KEY=#RRGGBB per line; PRIMARY records the image a palette
+was taken from. glitch reads it only when it has no image to take a palette
+from, and rewrites it each time it takes one from an image, so hand edits last
+only while there is none. scripts/install.sh also builds it into the default
+colours.
+.TP
+.I ~/.config/glitch/shape.config
+SHAPE=gentoo or SHAPE=arch: the logo. Only scripts/install.sh reads it, when
+it builds glitch, so a change needs a rebuild; any other value falls back to
+gentoo.
+.TP
+.I ~/.config/glitch/variants/
+Downloaded variant images (PNG), kept to FETCH_MAX files. A file named after a
+noise set, such as signal.png, also locks that set while it is showing.
+.TP
+.I ~/.config/glitch/logo.png
+Shown, and taken for the palette, when there is no
+.B \-\-image\-url
+image, no variant image and no
+.BR GLITCH_IMAGE_PATH .
+.TP
+.I ~/.config/glitch/entropy.bin
+Written by
+.BR "glitch entropy\-cache" :
+random bytes, private to you (mode 0600), reused for up to 30 days.
+.TP
+.I ~/.config/glitch/entropy.progress
+The counter behind the entropy bar: each run adds 512 bytes toward 4096, then
+it starts over; it resets after 30 days without a run.
+.SH CONFIGURATION
+glitch.config holds KEY=VALUE lines with no spaces around the =; lines that
+start with # are comments, and unknown keys are ignored.
+.TP
+.B NET_IMAGES
+1 (default) or 0: download variant images, at most every six hours.
+.TP
+.B FETCH_SOURCE
+picsum (default) or unsplash; any other value means picsum.
+.TP
+.B FETCH_COUNT
+Images per download, 1 to 10 (default 2).
+.TP
+.B FETCH_MAX
+Variant images to keep, 1 to 200 (default 50).
+.TP
+.B LOCAL_IMAGES_DIR
+A directory of your own PNGs to use as the variant images; glitch never
+downloads into it or prunes it. Wins over
+.BR GLITCH_VARIANT_DIR .
+.TP
+.B COLOR_CONFIG
+Read the palette from this file instead of
+.IR \%~/.config/glitch/color.config .
+.TP
+.B IMAGE_URL
+A PNG to download and show, as
+.BR \-\-image\-url .
+.TP
+.B FAST
+1 or 0 (default): as
+.BR \-\-fast .
+.TP
+.B NET_STATS
+1 (default) or 0: the network stats; 0 is as
+.BR \-\-no\-net\-stats .
+.TP
+.B CA
+The automaton mode, as
+.B \-\-ca
+(default random).
+.TP
+.B WOLF
+1 (default) or 0: the wolf.
+.TP
+.B DOTS
+auto (default), 1 or 0: draw the field in braille dots; auto follows the
+locale.
+.TP
+.B STATS
+Up to 14 stats to show, comma\-separated, in order (default
+\%distro,kernel,uptime,mem): distro, kernel, uptime, mem, host, user, shell, cpu,
+ip, ip4, ip6, pub4, pub6, dns, ntp, fs, disk, ports, entropy. An unknown name
+shows n/a.
 .SH BUILD MODES
 make lean    : add native-tuned flags and strip symbols.
 .br
 make minimal : text-only build, disables curl fetch and kitty images.
+.SH BUGS
+.B \-\-noise
+loses to the variant image picked for the run whenever the variant directory
+holds PNGs, which it does by default;
+.B GLITCH_NOISE
+works.
+.PP
+.B GLITCH_VARIANT
+has no effect unless
+.B GLITCH_NOISE
+is set too.
+.PP
+When glitch takes a palette from an image it writes
+.IR \%~/.config/glitch/color.config ,
+even when COLOR_CONFIG names another file.
+.PP
+Unknown options are ignored without a message.
 .SH AUTHOR
 nate makes wares · nateolson.io
