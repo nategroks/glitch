@@ -26,7 +26,7 @@ Dependencies
 
 2) Configuration
 Config lives in ~/.config/glitch/. Re-run `./scripts/install.sh` after edits.
-- glitch.config  NET_IMAGES, FETCH_SOURCE (picsum|unsplash|reddit), FETCH_COUNT, FETCH_MAX,
+- glitch.config  NET_IMAGES, FETCH_SOURCE (picsum|unsplash), FETCH_COUNT, FETCH_MAX,
                  LOCAL_IMAGES_DIR/GLITCH_VARIANT_DIR, IMAGE_URL, FAST, NET_STATS,
                  STATS (up to 14 of distro,kernel,uptime,mem,host,user,shell,cpu,
                  ip,ip4,ip6,pub4,pub6,dns,ntp,fs,disk,ports,entropy),

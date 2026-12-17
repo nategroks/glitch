@@ -40,7 +40,7 @@ Flags: `--once` renders a single frame; `--speed ms` controls frame delay; `--du
 
 ## Configuration
 Configs live under `~/.config/glitch/` (auto-created by `scripts/install.sh`):
-- `glitch.config`: core options. Keys: `NET_IMAGES` (1/0), `FETCH_SOURCE` (picsum|unsplash|reddit), `FETCH_COUNT`, `FETCH_MAX`, `LOCAL_IMAGES_DIR` (overrides variant dir), `COLOR_CONFIG` (custom palette path), `IMAGE_URL` (download a specific PNG each run), `FAST` (skip network stats/fetches), `NET_STATS` (0/1 to disable/enable DNS/NTP/public IP probes), `CA` (cellular automaton mode), `DOTS` (`auto`/1/0: braille-dot field, default by locale), `WOLF` (1/0, default 1), `STATS` (comma list up to 14 entries from distro,kernel,uptime,mem,host,user,shell,cpu,ip,ip4,ip6,pub4,pub6,dns,ntp,fs,disk,ports,entropy).
+- `glitch.config`: core options. Keys: `NET_IMAGES` (1/0), `FETCH_SOURCE` (picsum|unsplash), `FETCH_COUNT`, `FETCH_MAX`, `LOCAL_IMAGES_DIR` (overrides variant dir), `COLOR_CONFIG` (custom palette path), `IMAGE_URL` (download a specific PNG each run), `FAST` (skip network stats/fetches), `NET_STATS` (0/1 to disable/enable DNS/NTP/public IP probes), `CA` (cellular automaton mode), `DOTS` (`auto`/1/0: braille-dot field, default by locale), `WOLF` (1/0, default 1), `STATS` (comma list up to 14 entries from distro,kernel,uptime,mem,host,user,shell,cpu,ip,ip4,ip6,pub4,pub6,dns,ntp,fs,disk,ports,entropy).
 - `color.config`: hex colors `BG1..BG4`, `FG_DIS`, `FG_KER`, `FG_UPT`, `FG_MEM`, `FG_PIPE`. `scripts/install.sh` can auto-generate from your PNGs.
 - `shape.config`: pick a logo silhouette (gentoo, arch, debian, ubuntu, slackware, lfs, nix, void, etc.).
 - `variants/`: square PNGs named after noise modes (e.g., `ritual.png`). Used for Kitty overlays and palette sampling; random variant chosen each run unless locked. If `NET_IMAGES=0` or `LOCAL_IMAGES_DIR` is set, any `*.png` in that directory will be used (even if the filename doesn’t match a noise mode).
@@ -95,7 +95,7 @@ Each run a white wolf with periwinkle markings gallops in from the left across t
 She needs eight rows of stage, so with fewer than eight stats the field and lane grow to eight rows. `--no-wolf`, `GLITCH_WOLF=0` or `WOLF=0` turns her off. Her pixel art is cut from a clip by `tools/wolfclip.py` (ffmpeg + Pillow), which writes `src/wolfart.c`.
 
 ## Variant fetching & palettes
-- If `NET_IMAGES=1`, glitch will fetch square PNGs into `~/.config/glitch/variants` (default source: picsum; also supports unsplash/reddit) up to `FETCH_MAX`, refreshing at most every 6h.
+- If `NET_IMAGES=1`, glitch will fetch square PNGs into `~/.config/glitch/variants` (default source: picsum; also supports unsplash) up to `FETCH_MAX`, refreshing at most every 6h.
 - `scripts/install.sh` samples colors from your variants (via Pillow) to build `color.config`; otherwise it writes a pleasant baked-in palette.
 
 ## Build modes

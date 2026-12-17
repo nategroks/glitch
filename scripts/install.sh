@@ -394,7 +394,7 @@ if [ ! -f "$CONFIG_DIR/glitch.config" ]; then
 # Network image fetching (0 = disable)
 NET_IMAGES=1
 
-# Sources: picsum|unsplash|reddit
+# Sources: picsum|unsplash
 FETCH_SOURCE=picsum
 FETCH_COUNT=2
 FETCH_MAX=50
