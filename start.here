@@ -30,7 +30,8 @@ Config lives in ~/.config/glitch/. Re-run `./scripts/install.sh` after edits.
                  LOCAL_IMAGES_DIR/GLITCH_VARIANT_DIR, IMAGE_URL, FAST, NET_STATS,
                  STATS (up to 14 of distro,kernel,uptime,mem,host,user,shell,cpu,
                  ip,ip4,ip6,pub4,pub6,dns,ntp,fs,disk,ports,entropy),
-                 CA (random|off|life|seeds|brain|cyclic|rule30|rule90|rule110|rule184)
+                 CA (random|off|life|seeds|brain|cyclic|rule30|rule90|rule110|rule184),
+                 DOTS (auto|1|0 braille-dot field), WOLF (1|0)
 - color.config   BG1..BG4, FG_DIS, FG_KER, FG_UPT, FG_MEM, FG_PIPE.
                  Presets: config/color.config.{nord,dracula,high-contrast,gruvbox,grayscale}
 - shape.config   SHAPE=gentoo|arch. Custom art:
@@ -48,6 +49,7 @@ Config lives in ~/.config/glitch/. Re-run `./scripts/install.sh` after edits.
 - Single frame:      `./glitch --once`
 - Lock noise:        `GLITCH_NOISE=diamond ./glitch`
 - Lock automaton:    `./glitch --ca rule110` (or GLITCH_CA=rule110); `--ca off` = plain jitter
+- Without the wolf:  `./glitch --no-wolf` (or GLITCH_WOLF=0)
 - Speed/duration:    `GLITCH_SPEED=120 GLITCH_DURATION_MS=4000 ./glitch`
 - Refresh images:    `./glitch --fetch-only`
 

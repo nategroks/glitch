@@ -17,7 +17,7 @@ GEN_ASSETS=scripts/gen-default-assets.sh
 .DEFAULT_GOAL := $(BIN)
 
 INCLUDES=-I$(SRC_DIR)
-SRCS=$(SRC_DIR)/glitch.c $(SRC_DIR)/img.c
+SRCS=$(SRC_DIR)/glitch.c $(SRC_DIR)/img.c $(SRC_DIR)/wolf.c $(SRC_DIR)/wolfart.c
 OBJS=$(patsubst $(SRC_DIR)/%.c,$(OBJ_DIR)/%.o,$(SRCS))
 HDRS=$(wildcard $(SRC_DIR)/*.h)
 

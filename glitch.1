@@ -1,4 +1,4 @@
-.TH GLITCH 1 "February 2026" "glitch 1.4" "User Commands"
+.TH GLITCH 1 "December 2026" "glitch 1.5" "User Commands"
 .SH NAME
 glitch \- animated vaporwave system information
 .SH SYNOPSIS
@@ -7,6 +7,7 @@ glitch \- animated vaporwave system information
 .RI [ --speed ms ]
 .RI [ --duration ms ]
 .RI [ --ca NAME ]
+.RI [ --no-wolf ]
 .br
 .B glitch gen-pass
 .RI [ len ]
@@ -32,7 +33,13 @@ glitch displays animated vaporwave\-styled system information.
 seeds, brain, cyclic, rule30, rule90, rule110, rule184. The field populates one
 cell at a time in a random order drawn from the same entropy source as the
 .B entropy
-subcommand, then the automaton starts stepping.
+subcommand, then the automaton starts stepping. In a UTF-8 locale the field is
+drawn in braille dots (two across a cell, four down), coloured by age.
+.br
+--no-wolf : leave out the white wolf. She gallops in across the field, stops in
+the image lane, rears and howls under a blinking pixel heart; kitty graphics
+terminals get her in pixels, other UTF-8 terminals in braille dots. The run lasts
+until she finishes unless a duration is set, and ends on her howl.
 .SH ENVIRONMENT
 GLITCH_SPEED : frame delay in ms
 .br
@@ -41,6 +48,12 @@ GLITCH_DURATION_MS : total runtime in ms
 GLITCH_VARIANT / GLITCH_NOISE : lock image/noise mode
 .br
 GLITCH_CA : lock the automaton mode (same values as --ca)
+.br
+GLITCH_DOTS : auto, 1 or 0; braille-dot field (auto follows the locale)
+.br
+GLITCH_WOLF : 1 or 0; the wolf (default 1)
+.br
+GLITCH_FORCE_KITTY : treat the terminal as kitty graphics capable
 .br
 GLITCH_VARIANT_DIR / LOCAL_IMAGES_DIR : custom variant directory
 .br
@@ -55,7 +68,7 @@ COLOR_CONFIG : override path for color.config
 .SH CONFIG
 glitch.config keys:
 .br
-NET_IMAGES, FETCH_SOURCE, FETCH_COUNT, FETCH_MAX, LOCAL_IMAGES_DIR, COLOR_CONFIG (path to color.config), STATS (comma list), CA (automaton mode).
+NET_IMAGES, FETCH_SOURCE, FETCH_COUNT, FETCH_MAX, LOCAL_IMAGES_DIR, COLOR_CONFIG (path to color.config), STATS (comma list), CA (automaton mode), DOTS (auto|1|0), WOLF (1|0).
 .br
 color.config: hex keys BG1..BG4, FG_DIS/FG_KER/FG_UPT/FG_MEM/FG_PIPE, optional PRIMARY note.
 .SH BUILD MODES

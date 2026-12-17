@@ -1,3 +1,15 @@
+glitch (1.5-1) unstable; urgency=medium
+
+  * Merge the automaton glyph field and the install menus.
+  * Security: secrets fail closed without kernel randomness, rejection
+    sampling, private entropy files, libpng limits, https-only fetches,
+    safe config loading in install.sh, hardened build flags.
+  * Draw the automaton in braille dots with an age colour ramp.
+  * Add the white wolf: run, rest and howl with a blinking heart.
+  * Fix runs ending early when the elapsed-time sum wrapped.
+
+ -- Glitch Maintainers <maintainers@example.com>  Thu, 17 Dec 2026 00:00:00 +0000
+
 glitch (1.4-1) unstable; urgency=medium
 
   * Initial Debian packaging for the glitch animated system info tool.

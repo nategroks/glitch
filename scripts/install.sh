@@ -413,6 +413,12 @@ STATS=distro,kernel,uptime,mem,ip4,pub4,disk,ports,cpu,entropy
 # in an entropy-derived random order, then the automaton runs.
 # random (per-run pick) | off | life | seeds | brain | cyclic | rule30 | rule90 | rule110 | rule184
 CA=random
+
+# Braille-dot field: auto (by locale) | 1 | 0
+DOTS=auto
+
+# The white wolf runs, rests and howls in the image lane (1/0)
+WOLF=1
 EOF
 fi
 

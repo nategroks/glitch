@@ -9,7 +9,8 @@ Animated vaporwave system info with procedurally jittered ASCII, optional Kitty 
 
 ## Highlights
 - This is an awesome terminal fetch application that is rendered with dozens of noise modes (signal, ritual, crown, chill, slashfall, lattice, storm, sunset, palm, gridwave, xmark, hash, dollar, jelly, spiral, diamond, sword, crosshair, etc.) plus optional Kitty image overlay per run, yet it cold-starts in milliseconds and runs happily on minimal resources.
-- The glyph field is driven by a cellular automaton (Conway life, seeds, Brian's Brain, cyclic, and Wolfram rules 30/90/110/184). It populates one cell at a time in a random order drawn from the same entropy source as the `entropy` subcommand, then starts evolving.
+- The glyph field is driven by a cellular automaton (Conway life, seeds, Brian's Brain, cyclic, and Wolfram rules 30/90/110/184), drawn in braille dots with newborn cells bright and old ones sinking into the palette. It populates one dot at a time in a random order drawn from the same entropy source as the `entropy` subcommand, then starts evolving.
+- A white wolf gallops in across the field, stops in the image lane, turns back, rears onto her hind legs and howls while a pixel heart blinks over her head. Kitty, Ghostty and WezTerm get her in real pixels; other UTF-8 terminals get her in braille dots.
 - Configurable stats panel (distro, kernel, uptime, mem, host, user, shell, cpu, ip, disk, ports, entropy) with animated entropy progress bar.
 - Automatic palette sampling from your variant PNGs via `scripts/install.sh`, or hand-tuned colors in `~/.config/glitch/color.config`.
 - Baked-in vaporwave palettes (`GLITCH_PALETTE=miami|sunset|neon|random`) so you still get neon gradients when Python/image sampling isn't available.
@@ -27,7 +28,7 @@ Animated vaporwave system info with procedurally jittered ASCII, optional Kitty 
 ## Usage
 ```bash
 # main animation
-./glitch [--once] [--speed ms] [--duration ms] [--fetch|--fetch-only] [--noise NAME] [--ca NAME] [--char X] [--image-url URL] [--fast] [--no-net-stats]
+./glitch [--once] [--speed ms] [--duration ms] [--fetch|--fetch-only] [--noise NAME] [--ca NAME] [--char X] [--image-url URL] [--fast] [--no-net-stats] [--no-wolf]
 
 # entropy / encryption helpers
 ./glitch entropy [bytes]        # raw entropy bytes (default 32)
@@ -35,18 +36,18 @@ Animated vaporwave system info with procedurally jittered ASCII, optional Kitty 
 ./glitch gen-pass [len]         # high-entropy passphrase (default 48, min 12, max 96)
 ./glitch gen-keyfile [bytes]    # keyfile material (default 64, 16-4096 bytes)
 ```
-Flags: `--once` renders a single frame; `--speed ms` controls frame delay; `--duration ms` caps runtime (0 = no cap); `--fetch`/`--fetch-only` refresh variants immediately; `--noise NAME` locks a noise mode; `--ca NAME` locks the cellular automaton (`off` for plain jitter noise); `--char X` sets a custom glyph for the noise fill.
+Flags: `--once` renders a single frame; `--speed ms` controls frame delay; `--duration ms` caps runtime (0 = no cap); `--fetch`/`--fetch-only` refresh variants immediately; `--noise NAME` locks a noise mode; `--ca NAME` locks the cellular automaton (`off` for plain jitter noise); `--char X` sets a custom glyph for the noise fill (and keeps the field in glyphs rather than dots); `--no-wolf` leaves the wolf out.
 
 ## Configuration
 Configs live under `~/.config/glitch/` (auto-created by `scripts/install.sh`):
-- `glitch.config`: core options. Keys: `NET_IMAGES` (1/0), `FETCH_SOURCE` (picsum|unsplash|reddit), `FETCH_COUNT`, `FETCH_MAX`, `LOCAL_IMAGES_DIR` (overrides variant dir), `COLOR_CONFIG` (custom palette path), `IMAGE_URL` (download a specific PNG each run), `FAST` (skip network stats/fetches), `NET_STATS` (0/1 to disable/enable DNS/NTP/public IP probes), `CA` (cellular automaton mode), `STATS` (comma list up to 14 entries from distro,kernel,uptime,mem,host,user,shell,cpu,ip,ip4,ip6,pub4,pub6,dns,ntp,fs,disk,ports,entropy).
+- `glitch.config`: core options. Keys: `NET_IMAGES` (1/0), `FETCH_SOURCE` (picsum|unsplash|reddit), `FETCH_COUNT`, `FETCH_MAX`, `LOCAL_IMAGES_DIR` (overrides variant dir), `COLOR_CONFIG` (custom palette path), `IMAGE_URL` (download a specific PNG each run), `FAST` (skip network stats/fetches), `NET_STATS` (0/1 to disable/enable DNS/NTP/public IP probes), `CA` (cellular automaton mode), `DOTS` (`auto`/1/0: braille-dot field, default by locale), `WOLF` (1/0, default 1), `STATS` (comma list up to 14 entries from distro,kernel,uptime,mem,host,user,shell,cpu,ip,ip4,ip6,pub4,pub6,dns,ntp,fs,disk,ports,entropy).
 - `color.config`: hex colors `BG1..BG4`, `FG_DIS`, `FG_KER`, `FG_UPT`, `FG_MEM`, `FG_PIPE`. `scripts/install.sh` can auto-generate from your PNGs.
 - `shape.config`: pick a logo silhouette (gentoo, arch, debian, ubuntu, slackware, lfs, nix, void, etc.).
 - `variants/`: square PNGs named after noise modes (e.g., `ritual.png`). Used for Kitty overlays and palette sampling; random variant chosen each run unless locked. If `NET_IMAGES=0` or `LOCAL_IMAGES_DIR` is set, any `*.png` in that directory will be used (even if the filename doesn’t match a noise mode).
 - Palette overrides: set `GLITCH_PALETTE=miami|sunset|neon|random` (or `auto` to force image sampling) before `./scripts/install.sh` to select a baked vaporwave palette even without Python or local PNGs.
 Palette presets live in `config/color.config.*`; copy one to `~/.config/glitch/color.config` and rerun `./scripts/install.sh` to apply.
 
-Environment knobs: `GLITCH_SPEED`, `GLITCH_DURATION_MS`, `GLITCH_VARIANT`, `GLITCH_NOISE`, `GLITCH_CA`, `GLITCH_VARIANT_DIR`, `GLITCH_IMAGE_PATH`, `GLITCH_IMAGE_URL`, `GLITCH_FAST`, `GLITCH_NET_STATS`, `GLITCH_CHAR`, `GLITCH_DEBUG`, `COLOR_CONFIG`.
+Environment knobs: `GLITCH_SPEED`, `GLITCH_DURATION_MS`, `GLITCH_VARIANT`, `GLITCH_NOISE`, `GLITCH_CA`, `GLITCH_DOTS`, `GLITCH_WOLF`, `GLITCH_VARIANT_DIR`, `GLITCH_IMAGE_PATH`, `GLITCH_IMAGE_URL`, `GLITCH_FAST`, `GLITCH_NET_STATS`, `GLITCH_CHAR`, `GLITCH_DEBUG`, `COLOR_CONFIG`.
 
 ## Entropy & encryption features
 - `entropy` subcommand streams cryptographically strong bytes from `/dev/urandom` (falls back to internal RNG if unavailable).
@@ -78,9 +79,20 @@ Modes (`--ca NAME`, `GLITCH_CA=NAME`, or `CA=NAME` in `glitch.config`):
 | `random` | pick one of the above per run (default) |
 | `off` | disable; restores the plain jitter noise field |
 
-The field wraps as a torus, so gliders leave one edge and come back on the other. Elementary rules run downward and scroll the field up a row per generation. Because the field is only 12 cells wide, life-like rules settle into still lifes quickly — when the grid stalls or dies out it is topped back up from fresh entropy rather than freezing for the rest of the run.
+The field wraps as a torus, so gliders leave one edge and come back on the other. Elementary rules run downward and scroll the field up a row per generation. Because the field is small, life-like rules settle quickly — when the grid stalls (the same field as one or two generations back) or dies out it is topped back up from fresh entropy, and Life also gets a fleet of gliders, rather than freezing for the rest of the run.
+
+In a UTF-8 terminal the automaton runs at braille-dot resolution: two dots across a character cell and four down, so the 12-column field is 24 dots wide and four dots tall per stat row. Each cell is coloured by its youngest live dot, from bright for a cell born this generation down into the row's background as it ages; Brian's Brain's dying cells and the cyclic rule's states get their own tones. `DOTS=0` (or `GLITCH_DOTS=0`, or a `--char`) keeps the one-glyph-per-cell field; in a non-UTF-8 locale it is the default.
 
 `--once` skips the populate animation and renders the seeded field directly.
+
+## The wolf
+Each run a white wolf with periwinkle markings gallops in from the left across the glyph field, slows into the image lane, turns back toward the field, stands, rears onto her hind legs and howls while a pixel heart blinks above her. Her howl sends a fleet of gliders across a Life field. The run lasts until she has finished (about three seconds at the default speed) unless you set a duration yourself; either way the last frame leaves her howling with the heart lit, so that is what stays on screen.
+
+- Kitty, Ghostty and WezTerm (`GLITCH_FORCE_KITTY=1` forces it) get her in real pixels, scaled by a whole number to fit the lane so the pixel art stays crisp. She stands in front of a variant PNG if one is showing. Her images use ids picked per run; the in-between poses are freed when the run ends and only the final pose is left placed.
+- Other UTF-8 terminals get her in braille dots at half size, over the field and the lane.
+- Elsewhere (no kitty graphics and no UTF-8) she stays home.
+
+She needs eight rows of stage, so with fewer than eight stats the field and lane grow to eight rows. `--no-wolf`, `GLITCH_WOLF=0` or `WOLF=0` turns her off. Her pixel art is cut from a clip by `tools/wolfclip.py` (ffmpeg + Pillow), which writes `src/wolfart.c`.
 
 ## Variant fetching & palettes
 - If `NET_IMAGES=1`, glitch will fetch square PNGs into `~/.config/glitch/variants` (default source: picsum; also supports unsplash/reddit) up to `FETCH_MAX`, refreshing at most every 6h.

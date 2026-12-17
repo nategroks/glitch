@@ -1,5 +1,5 @@
 /*
- * glitch 1.3
+ * glitch 1.5
  * animated fork of sxl 1.1 by stx4
  *
  * Original project: sxl (MIT-licensed)
@@ -24,6 +24,7 @@
 #include <sys/random.h>
 #include <math.h>
 #include <ctype.h>
+#include <signal.h>
 
 #ifndef MINIMAL_BUILD
 #include <curl/curl.h>
@@ -32,6 +33,7 @@
 #define XXH_INLINE_ALL
 #include "xxhash.h"
 #include "img.h"
+#include "wolf.h"
 
 #include "colors.h"
 #include "shape.h"   /* kept for future use (sprites / logos) */
@@ -375,8 +377,15 @@ static void format_entropy_bar(char *out, size_t out_sz, size_t current, size_t 
     snprintf(out, out_sz, "%s %.1f/%.1f KiB", bar, kb, kb_target);
 }
 
+/* The wolf's braille cells over the lane; defined with the field printer. */
+static void put_braille(uint8_t bits);
+static void put_fg_rgb(uint32_t rgb);
+
+/* The image lane: a disc of the row's colour, the stage for the PNG and the
+ * wolf. `wolf` (wolf_n cells, may be NULL) is her braille in this row. */
 static void
-print_img_gap_line(int palette_idx, int row, int total_rows, int width, int have_image)
+print_img_gap_line(int palette_idx, int row, int total_rows, int width, int lane,
+                   const WolfCell *wolf, int wolf_n)
 {
 	int radius, cx, cy, dy, dy2, x, inside;
 	const char *color;
@@ -384,7 +393,7 @@ print_img_gap_line(int palette_idx, int row, int total_rows, int width, int have
 	if (width <= 0) {
 		return;
 	}
-	if (!have_image) {
+	if (!lane) {
 		printf("%*s", width, "");
 		return;
 	}
@@ -398,12 +407,19 @@ print_img_gap_line(int palette_idx, int row, int total_rows, int width, int have
 
 	for (x = 0; x < width; ++x) {
 		int dx = x - cx;
+		const WolfCell *w = (wolf && x < wolf_n && wolf[x].bits) ? &wolf[x] : NULL;
 		inside = (dx * dx + dy2) <= (radius * radius);
 		if (inside && color && *color) {
-			printf("%s ", color);
-			printf(F_RESET);
+			printf("%s", color);
+		}
+		if (w) {
+			put_fg_rgb(w->rgb);
+			put_braille(w->bits);
 		} else {
-			printf(" ");
+			putchar(' ');
+		}
+		if ((inside && color && *color) || w) {
+			printf(F_RESET);
 		}
 	}
 }
@@ -476,6 +492,8 @@ typedef struct {
 	int fast;
 	int net_stats;
 	char ca[32];
+	int wolf;   /* 1: the wolf runs (default) */
+	int dots;   /* 1: braille-dot field, 0: glyphs, -1: by locale */
 } AppConfig;
 
 static const char *default_variant_dir(char *buf, size_t buf_size);
@@ -1525,6 +1543,7 @@ static void read_fs_usage(char *out, size_t out_sz) {
 /* A reply from an IP echo service is shown only if it is an address: digits,
  * hex, dots and colons. Anything else (an HTML error page, escape codes) is
  * dropped rather than printed to the terminal. */
+#ifndef MINIMAL_BUILD
 static int looks_like_ip(const char *s) {
     size_t n = 0;
     if (!s || !*s) return 0;
@@ -1534,6 +1553,7 @@ static int looks_like_ip(const char *s) {
     }
     return 1;
 }
+#endif
 
 static void read_public_ip(int use_v6, char *out, size_t out_sz) {
 #ifdef MINIMAL_BUILD
@@ -2592,6 +2612,8 @@ static void set_default_config(AppConfig *cfg) {
 	cfg->fast = 0;
 	cfg->net_stats = 1;
 	snprintf(cfg->ca, sizeof(cfg->ca), "random");
+	cfg->wolf = 1;
+	cfg->dots = -1;
 	g_allow_any_variant = 0;
 	snprintf(cfg->stats_keys[0], sizeof(cfg->stats_keys[0]), "distro");
     snprintf(cfg->stats_keys[1], sizeof(cfg->stats_keys[1]), "kernel");
@@ -2647,6 +2669,10 @@ static void load_app_config(AppConfig *cfg) {
 			cfg->net_stats = atoi(val) != 0;
 		} else if (strcmp(key, "CA") == 0) {
 			snprintf(cfg->ca, sizeof(cfg->ca), "%s", val);
+		} else if (strcmp(key, "WOLF") == 0) {
+			cfg->wolf = atoi(val) != 0;
+		} else if (strcmp(key, "DOTS") == 0) {
+			cfg->dots = (strcmp(val, "auto") == 0) ? -1 : (atoi(val) != 0);
 		} else if (strcmp(key, "STATS") == 0) {
 			int count = 0;
 			char *tok = strtok(val, ",");
@@ -2940,8 +2966,10 @@ static void print_entropy_footer(int img_gap) {
  * still read at frame 0.
  */
 
-#define CA_COLS_MAX     SHAPE_COLS
-#define CA_ROWS_MAX     MAX_STATS
+/* The field can run at braille-dot resolution: two dots across a cell and
+ * four down, so the grid is sized for that. */
+#define CA_COLS_MAX     (SHAPE_COLS * 2)
+#define CA_ROWS_MAX     (MAX_STATS * 4)
 #define CA_CELLS_MAX    (CA_COLS_MAX * CA_ROWS_MAX)
 #define CA_SEED_PCT     38   /* live-cell density of the entropy seed */
 #define CA_REVEAL_FRAMES 12  /* frames the populate phase spans */
@@ -2989,6 +3017,25 @@ static unsigned char g_ca_grid[CA_CELLS_MAX];
 static unsigned char g_ca_scratch[CA_CELLS_MAX];
 static unsigned char g_ca_shown[CA_CELLS_MAX];
 static unsigned short g_ca_order[CA_CELLS_MAX];
+static unsigned char g_ca_age[CA_CELLS_MAX];  /* generations a cell has kept its state */
+static uint64_t g_ca_hist[2];                  /* hashes of the last two generations */
+static int g_ca_dots = 0;                      /* 1: draw the field in braille dots */
+
+/* The wolf. She needs a stage at least this many rows tall. */
+#define WOLF_MIN_ROWS 8
+#define STAGE_COLS_MAX (SHAPE_COLS + IMG_PAD * 2 + IMG_DRAW_WIDTH)
+static int g_wolf_enabled = 0;                 /* she runs this time */
+static WolfStage g_wolf;
+static WolfCell g_wolf_cells[MAX_STATS * STAGE_COLS_MAX];
+static int g_wolf_cells_live = 0;              /* g_wolf_cells hold this frame's dots */
+static volatile sig_atomic_t g_stop = 0;       /* SIGINT/SIGTERM: finish the frame and leave */
+
+static int frame_rows(int stat_count) {
+    int rows = stat_count;
+    if (g_wolf_enabled && rows < WOLF_MIN_ROWS) rows = WOLF_MIN_ROWS;
+    if (rows > MAX_STATS) rows = MAX_STATS;
+    return rows;
+}
 
 static int ca_mode_count(void) {
     int n = 0;
@@ -3041,6 +3088,8 @@ static unsigned char ca_elementary_next(const unsigned char *row, int x) {
 }
 
 /* Count neighbours in `state` on the torus. */
+static int mask_inside(int shape, int x, int y, int width, int total_rows);
+
 static int ca_neighbours(int x, int y, int state) {
     int n = 0;
     for (int dy = -1; dy <= 1; ++dy) {
@@ -3063,7 +3112,9 @@ static void ca_sprinkle(int pct) {
     for (int i = 0; i < g_ca_total; ++i) {
         if (states > 2) {
             g_ca_grid[i] = (unsigned char)(bytes[i] % (unsigned)states);
+            g_ca_age[i] = 0;
         } else if ((bytes[i] % 100u) < (unsigned)pct) {
+            if (!g_ca_grid[i]) g_ca_age[i] = 0;
             g_ca_grid[i] = 1;
         }
     }
@@ -3072,13 +3123,42 @@ static void ca_sprinkle(int pct) {
 /* Stamp the active noise template in as live cells. */
 static void ca_stamp_template(void) {
     if (!active_noise) return;
-    for (int y = 0; y < g_ca_rows && y < LINES; ++y) {
+    int sx = g_ca_dots ? 2 : 1, sy = g_ca_dots ? 4 : 1;
+    for (int y = 0; y * sy < g_ca_rows && y < LINES; ++y) {
         const char *tmpl = active_noise->rows[y];
         if (!tmpl) continue;
         int len = (int)strlen(tmpl);
-        if (len > g_ca_cols) len = g_ca_cols;
-        for (int x = 0; x < len; ++x) {
-            if (tmpl[x] != ' ') g_ca_grid[y * g_ca_cols + x] = 1;
+        for (int x = 0; x < len && x * sx < g_ca_cols; ++x) {
+            if (tmpl[x] == ' ') continue;
+            for (int dy = 0; dy < sy && y * sy + dy < g_ca_rows; ++dy) {
+                for (int dx = 0; dx < sx && x * sx + dx < g_ca_cols; ++dx) {
+                    g_ca_grid[(y * sy + dy) * g_ca_cols + x * sx + dx] = 1;
+                }
+            }
+        }
+    }
+}
+
+/* Launch gliders from random spots on the torus, each in one of the four
+ * diagonal headings. Life only: elsewhere the shape means nothing. */
+static void ca_launch_gliders(int n) {
+    static const char glider[3][4] = { ".#.", "..#", "###" };
+    if (g_ca_kind != CA_LIFE || g_ca_cols < 3 || g_ca_rows < 3) return;
+
+    for (int k = 0; k < n; ++k) {
+        unsigned char b[3];
+        get_random_bytes(b, sizeof(b));
+        int ox = b[0] % g_ca_cols, oy = b[1] % g_ca_rows;
+        int fx = b[2] & 1, fy = (b[2] >> 1) & 1;
+        for (int y = 0; y < 3; ++y) {
+            for (int x = 0; x < 3; ++x) {
+                int gx = (ox + x) % g_ca_cols, gy = (oy + y) % g_ca_rows;
+                int idx = gy * g_ca_cols + gx;
+                int on = glider[fy ? 2 - y : y][fx ? 2 - x : x] == '#';
+                g_ca_grid[idx] = (unsigned char)on;
+                g_ca_age[idx] = 0;
+                g_ca_shown[idx] = 1;
+            }
         }
     }
 }
@@ -3087,6 +3167,8 @@ static void ca_seed(void) {
     unsigned char coin = 0;
 
     memset(g_ca_grid, 0, sizeof(g_ca_grid));
+    memset(g_ca_age, 0, sizeof(g_ca_age));
+    memset(g_ca_hist, 0, sizeof(g_ca_hist));
 
     if (g_ca_kind == CA_ELEMENTARY) {
         unsigned char bytes[CA_COLS_MAX];
@@ -3144,10 +3226,17 @@ static void ca_step(void) {
         if (g_ca_rows > 1) {
             memmove(g_ca_grid, g_ca_grid + g_ca_cols,
                     (size_t)((g_ca_rows - 1) * g_ca_cols));
+            memmove(g_ca_age, g_ca_age + g_ca_cols,
+                    (size_t)((g_ca_rows - 1) * g_ca_cols));
+        }
+        /* age = how far a row has scrolled up from where it was born */
+        for (int i = 0; i < (g_ca_rows - 1) * g_ca_cols; ++i) {
+            if (g_ca_age[i] < 255) g_ca_age[i]++;
         }
         unsigned char *dst = &g_ca_grid[(g_ca_rows - 1) * g_ca_cols];
         for (int x = 0; x < g_ca_cols; ++x) {
             dst[x] = ca_elementary_next(last, x);
+            g_ca_age[(g_ca_rows - 1) * g_ca_cols + x] = 0;
         }
         return;
     }
@@ -3186,20 +3275,40 @@ static void ca_step(void) {
             }
             g_ca_scratch[idx] = nv;
             if (nv) live++;
+            /* age counts generations in the same state; a Brian's Brain
+             * cell going on -> dying keeps aging, so it reads as fading */
+            if (!nv) {
+                g_ca_age[idx] = 0;
+            } else if (nv == v || (g_ca_kind == CA_BRAIN && nv == 2)) {
+                if (g_ca_age[idx] < 255) g_ca_age[idx]++;
+            } else {
+                g_ca_age[idx] = 0;
+            }
         }
     }
 
-    if (memcmp(g_ca_scratch, g_ca_grid, (size_t)g_ca_total) == 0) {
+    /* stalled: the same field as one or two generations ago (still lifes
+     * and blinkers) */
+    uint64_t h = XXH64(g_ca_scratch, (size_t)g_ca_total, 0);
+    if (h == g_ca_hist[0] || h == g_ca_hist[1]) {
         g_ca_stale++;
     } else {
         g_ca_stale = 0;
     }
+    g_ca_hist[1] = g_ca_hist[0];
+    g_ca_hist[0] = h;
     memcpy(g_ca_grid, g_ca_scratch, (size_t)g_ca_total);
 
-    /* A 12-wide torus settles into still lifes quickly - top it back up from
-     * entropy rather than freezing for the rest of the run. */
+    /* A small torus settles quickly - top it back up from entropy (Life gets
+     * a fleet of gliders as well) rather than freezing for the rest of the
+     * run. */
     if (live == 0 || g_ca_stale >= 2) {
-        ca_sprinkle(CA_SEED_PCT / 2);
+        if (g_ca_kind == CA_LIFE && g_ca_dots) {
+            ca_launch_gliders(3);
+            ca_sprinkle(CA_SEED_PCT / 4);
+        } else {
+            ca_sprinkle(CA_SEED_PCT / 2);
+        }
         g_ca_stale = 0;
     }
 }
@@ -3208,6 +3317,10 @@ static void ca_step(void) {
 static void ca_begin_frame(int rows, int cols) {
     if (g_ca_kind == CA_OFF) return;
 
+    if (g_ca_dots) {
+        rows *= 4;
+        cols *= 2;
+    }
     if (rows < 1) rows = 1;
     if (rows > CA_ROWS_MAX) rows = CA_ROWS_MAX;
     if (cols < 1) cols = 1;
@@ -3282,6 +3395,150 @@ static int ca_fill_row(int line, char *out, int width) {
     }
     out[width] = '\0';
     return 1;
+}
+
+/* ---------- the field in braille dots ---------- */
+
+/* Dot colours run from newborn (bright) to old (sunk toward the row's
+ * background), plus one for Brian's Brain's dying cells. Built from each
+ * row's own foreground and background so they suit the palette. */
+#define TONES 7
+#define TONE_DYING (TONES - 1)
+static char g_tone_codes[4][TONES][COLOR_CODE_LEN];
+static int g_tones_ready = 0;
+
+static int code_rgb(const char *code, int *r, int *g, int *b) {
+    int kind;
+    return code && sscanf(code, "\033[%d;2;%d;%d;%dm", &kind, r, g, b) == 4;
+}
+
+static void build_tones(void) {
+    static const double toward_white[4] = { 0.60, 0.35, 0.15, 0.0 };
+    static const double toward_bg[3] = { 0.25, 0.45, 0.62 };
+
+    for (int i = 0; i < 4; ++i) {
+        int fr = 220, fg = 220, fb = 230, br = 0, bgc = 0, bb = 0;
+        code_rgb(fg_code(i), &fr, &fg, &fb);
+        code_rgb(bg_code(i), &br, &bgc, &bb);
+        for (int t = 0; t < TONES; ++t) {
+            int r, g, b;
+            if (t < 4) {
+                mix_rgb(fr, fg, fb, 255, 255, 255, toward_white[t], &r, &g, &b);
+            } else {
+                mix_rgb(fr, fg, fb, br, bgc, bb, toward_bg[t - 4], &r, &g, &b);
+            }
+            make_color_code(g_tone_codes[i][t], sizeof(g_tone_codes[i][t]), 0, r, g, b);
+        }
+    }
+    g_tones_ready = 1;
+}
+
+static int age_tone(int age) {
+    if (age <= 0) return 0;
+    if (age == 1) return 1;
+    if (age < 4) return 2;
+    if (age < 8) return 3;
+    if (age < 16) return 4;
+    return 5;
+}
+
+static uint8_t braille_bit(int dx, int dy) {
+    static const uint8_t bits[4][2] = { { 0x01, 0x08 }, { 0x02, 0x10 }, { 0x04, 0x20 }, { 0x40, 0x80 } };
+    return bits[dy][dx];
+}
+
+/* The 2x4 dots of field cell (cx, cy): their braille bits and the tone of
+ * the youngest live dot. Returns 0 when the field is not in dots. */
+static int ca_dot_cell(int cx, int cy, uint8_t *bits, int *tone) {
+    *bits = 0;
+    *tone = 0;
+    if (!g_ca_dots || g_ca_kind == CA_OFF || !g_ca_ready) return 0;
+
+    int youngest = 256, dying = 0;
+    int votes[CA_CYCLIC_STATES] = { 0 };
+    for (int dy = 0; dy < 4; ++dy) {
+        int y = cy * 4 + dy;
+        if (y < 0 || y >= g_ca_rows) continue;
+        for (int dx = 0; dx < 2; ++dx) {
+            int x = cx * 2 + dx;
+            if (x < 0 || x >= g_ca_cols) continue;
+            int idx = y * g_ca_cols + x;
+            unsigned char v = g_ca_grid[idx];
+            if (!g_ca_shown[idx] || !v) continue;
+            *bits |= braille_bit(dx, dy);
+            if (g_ca_kind == CA_CYCLIC) {
+                votes[v % CA_CYCLIC_STATES]++;
+            } else if (g_ca_kind == CA_BRAIN && v == 2) {
+                dying = 1;
+            } else if (g_ca_age[idx] < youngest) {
+                youngest = g_ca_age[idx];
+            }
+        }
+    }
+
+    if (g_ca_kind == CA_CYCLIC) {
+        static const int state_tone[CA_CYCLIC_STATES] = { 0, 0, 3, 5 };
+        int best = 1;
+        for (int st = 2; st < CA_CYCLIC_STATES; ++st) {
+            if (votes[st] > votes[best]) best = st;
+        }
+        *tone = state_tone[best];
+    } else if (youngest < 256) {
+        *tone = age_tone(youngest);
+    } else if (dying) {
+        *tone = TONE_DYING;
+    }
+    return 1;
+}
+
+static void put_braille(uint8_t bits) {
+    putchar(0xE2);
+    putchar(0xA0 | (bits >> 6));
+    putchar(0x80 | (bits & 0x3F));
+}
+
+static void put_fg_rgb(uint32_t rgb) {
+    printf("\033[38;2;%u;%u;%um", (unsigned)(rgb >> 16) & 255u, (unsigned)(rgb >> 8) & 255u,
+           (unsigned)rgb & 255u);
+}
+
+/* One field row in braille dots, under the same mask as the glyph field. The
+ * wolf's cells (braille stage only) are drawn over the field. */
+static void print_dot_row(int row, int width, int palette_idx, int total_rows,
+                          const WolfCell *wolf) {
+    const char *bg = bg_code(palette_idx);
+    int inside_prev = 0, tone_prev = -1;
+
+    if (!g_tones_ready) build_tones();
+    for (int x = 0; x < width; ++x) {
+        int inside = mask_inside(g_mask_shape, x, row, width, total_rows);
+        if (inside && !inside_prev) {
+            if (bg && *bg) printf("%s", bg);
+        } else if (!inside && inside_prev) {
+            printf(F_RESET);
+            tone_prev = -1;
+        }
+        inside_prev = inside;
+
+        if (wolf && wolf[x].bits) {
+            put_fg_rgb(wolf[x].rgb);
+            put_braille(wolf[x].bits);
+            tone_prev = -1;
+            continue;
+        }
+        uint8_t bits;
+        int tone;
+        if (inside && ca_dot_cell(x, row, &bits, &tone) && bits) {
+            if (tone != tone_prev) {
+                printf("%s", g_tone_codes[palette_idx][tone]);
+                tone_prev = tone;
+            }
+            put_braille(bits);
+        } else {
+            putchar(' ');
+        }
+    }
+    printf(F_RESET);
 }
 
 /*
@@ -3566,7 +3823,8 @@ static void print_noise_row(const char *row_buf,
                             int width,
                             int palette_idx,
                             int row_idx,
-                            int total_rows) {
+                            int total_rows,
+                            const WolfCell *wolf) {
     if (!row_buf || width <= 0) return;
 
     const char *bg = bg_code(palette_idx);
@@ -3582,10 +3840,17 @@ static void print_noise_row(const char *row_buf,
             printf(F_RESET "\033[2m");
         }
 
+        inside_prev = inside;
+        if (wolf && wolf[x].bits) {
+            printf("\033[22m");
+            put_fg_rgb(wolf[x].rgb);
+            put_braille(wolf[x].bits);
+            printf("\033[39;2m");
+            continue;
+        }
         char ch = row_buf[x];
         if (ch == '\0') ch = ' ';
         putchar(inside ? ch : ' ');
-        inside_prev = inside;
     }
 
     printf(F_RESET);
@@ -3708,6 +3973,9 @@ print_kitty_image_file(const char *path, int stat_rows)
 }
 
 
+/* Draw one frame from the cursor's current spot (the caller homes it).
+ * Lines are cleared to their end rather than clearing the screen first, so
+ * kitty images placed on earlier frames stay put and nothing flickers. */
 static void print_frame(int frame,
                         const StatEntry *stats,
                         int stat_count,
@@ -3716,27 +3984,37 @@ static void print_frame(int frame,
 
     if (stat_count < 1) stat_count = 1;
     if (stat_count > MAX_STATS) stat_count = MAX_STATS;
+    int rows = frame_rows(stat_count);
 
-    int img_cols = have_image ? IMG_DRAW_WIDTH : 0;
-    int img_gap = have_image ? (IMG_PAD * 2 + img_cols) : 1; /* left/right pad + image lane */
-    if (img_gap < 1) img_gap = 1;
+    int lane = have_image || g_wolf_enabled;
+    int img_gap = lane ? (IMG_PAD * 2 + IMG_DRAW_WIDTH) : 1; /* left/right pad + image lane */
 
-    ca_begin_frame(stat_count, SHAPE_COLS);
+    ca_begin_frame(rows, SHAPE_COLS);
 
-    for (int i = 0; i < stat_count; ++i) {
-        const StatEntry *st = &stats[i];
+    for (int i = 0; i < rows; ++i) {
         int palette_idx = i % 4;
-        char line_buf[SHAPE_COLS + 1];
-        fill_noise_row(i, line_buf, SHAPE_COLS);
+        const WolfCell *wrow = (g_wolf_cells_live && i < g_wolf.rows)
+                             ? &g_wolf_cells[i * g_wolf.cols] : NULL;
 
-        print_noise_row(line_buf, SHAPE_COLS, palette_idx, i, stat_count);
-        print_img_gap_line(palette_idx, i, stat_count, img_gap, have_image);
-        printf(" %s\033[2m%-6s  | %s\033[0m\n", fg_code(palette_idx), st->label, st->value);
+        if (g_ca_dots && g_ca_kind != CA_OFF) {
+            print_dot_row(i, SHAPE_COLS, palette_idx, rows, wrow);
+        } else {
+            char line_buf[SHAPE_COLS + 1];
+            fill_noise_row(i, line_buf, SHAPE_COLS);
+            print_noise_row(line_buf, SHAPE_COLS, palette_idx, i, rows, wrow);
+        }
+        print_img_gap_line(palette_idx, i, rows, img_gap, lane,
+                           wrow ? wrow + SHAPE_COLS : NULL,
+                           wrow ? g_wolf.cols - SHAPE_COLS : 0);
+        if (i < stat_count) {
+            const StatEntry *st = &stats[i];
+            printf(" %s\033[2m%-6s  | %s\033[0m", fg_code(palette_idx), st->label, st->value);
+        }
+        printf("\033[K\n");
     }
 
-    int pad_gap = have_image ? (IMG_PAD * 2 + IMG_DRAW_WIDTH) : 1;
-    print_entropy_footer(pad_gap);
-    printf("\e[0m\n");
+    print_entropy_footer(img_gap);
+    printf("\e[0m\033[K\n\033[J");
 }
 
 
@@ -3747,13 +4025,65 @@ static void print_frame(int frame,
 
 
 
+/* ---------- the wolf on stage ---------- */
+
+static int g_wolf_kitty = 0;     /* her stage is kitty pixels rather than braille */
+static WolfShot g_wolf_now;      /* this frame's shot */
+
+/* Does the locale say UTF-8? Braille needs it. */
+static int locale_is_utf8(void) {
+    static const char *const vars[] = { "LC_ALL", "LC_CTYPE", "LANG" };
+    for (size_t i = 0; i < sizeof(vars) / sizeof(vars[0]); ++i) {
+        const char *v = getenv(vars[i]);
+        if (!v || !*v) continue;
+        char low[64];
+        size_t n = 0;
+        for (; v[n] && n < sizeof(low) - 1; ++n) low[n] = (char)tolower((unsigned char)v[n]);
+        low[n] = '\0';
+        return strstr(low, "utf-8") != NULL || strstr(low, "utf8") != NULL;
+    }
+    return 0;
+}
+
+/* Raise her stage once the frame's height is known. */
+static void wolf_begin(int rows) {
+    if (!g_wolf_enabled || g_wolf.on) return;
+    uint32_t seed = 0;
+    get_random_bytes(&seed, sizeof(seed));
+    wolf_stage_init(&g_wolf, g_wolf_kitty, rows, SHAPE_COLS + IMG_PAD, IMG_DRAW_WIDTH,
+                    FRAME_TOP_ROW + IMG_ROW, seed);
+}
+
+/* Pick this frame's shot. Braille cells are worked out now, because they are
+ * printed with the field; kitty places her after the text, in wolf_show(). */
+static void wolf_take(int tick, int still) {
+    g_wolf_cells_live = 0;
+    if (!g_wolf.on) return;
+    wolf_shot(tick, still, &g_wolf_now);
+    if (!g_wolf.kitty) {
+        wolf_stage_cells(&g_wolf, &g_wolf_now, g_wolf_cells);
+        g_wolf_cells_live = 1;
+    }
+}
+
+static void wolf_show(void) {
+    if (g_wolf.on && g_wolf.kitty) wolf_stage_kitty(&g_wolf, &g_wolf_now);
+}
+
+static void on_stop_signal(int sig) {
+    (void)sig;
+    g_stop = 1;
+}
+
 int main(int argc, char **argv) {
 	int once = 0;
     useconds_t delay = 50000; /* default 50ms */
     int noise_locked = 0;
-    unsigned long duration_ms = 1800; /* default run ~1.8 seconds */
+    unsigned long duration_ms = 1800; /* default run ~1.8 seconds, or the wolf's script */
+    int duration_set = 0;             /* the user picked a duration: it wins over the wolf */
 	const char *cli_image_url = NULL;
 	const char *cli_ca = NULL;
+	int cli_no_wolf = 0;
 	int cli_fast = 0;
 	int cli_no_net_stats = 0;
 	AppConfig cfg;
@@ -3800,6 +4130,7 @@ int main(int argc, char **argv) {
         long ms = atol(env_duration);
         if (ms >= 0) {
             duration_ms = (unsigned long)ms;
+            duration_set = 1;
         }
     }
 
@@ -3843,6 +4174,7 @@ int main(int argc, char **argv) {
             long ms = atol(argv[++i]);
             if (ms >= 0) {
                 duration_ms = (unsigned long)ms;
+                duration_set = 1;
             }
         } else if (strcmp(argv[i], "--fetch") == 0 || strcmp(argv[i], "--fetch-only") == 0) {
             run_fetcher(&cfg, 1);
@@ -3861,6 +4193,8 @@ int main(int argc, char **argv) {
             cli_ca = argv[++i];
 		} else if (strcmp(argv[i], "--image-url") == 0 && i + 1 < argc) {
 			cli_image_url = argv[++i];
+		} else if (strcmp(argv[i], "--no-wolf") == 0) {
+			cli_no_wolf = 1;
 		} else if (strcmp(argv[i], "--fast") == 0) {
 			cli_fast = 1;
 		} else if (strcmp(argv[i], "--no-net-stats") == 0) {
@@ -3948,6 +4282,25 @@ int main(int argc, char **argv) {
     if (img_path && *img_path && term_supports_kitty_images() && access(img_path, R_OK) == 0 && readable_png(img_path)) {
         have_image = 1;
     }
+
+    /* braille dots for the field: config/env, else by locale; a chosen glyph
+     * (--char / GLITCH_CHAR) keeps the glyph field */
+    int utf8 = locale_is_utf8();
+    int dots = cfg.dots;
+    const char *env_dots = getenv("GLITCH_DOTS");
+    if (env_dots && *env_dots) {
+        dots = (strcmp(env_dots, "auto") == 0) ? -1 : (atoi(env_dots) != 0);
+    }
+    g_ca_dots = (dots < 0 ? utf8 : dots) && !user_char;
+
+    /* the wolf: kitty pixels where the terminal has them, braille dots
+     * otherwise (UTF-8 only) */
+    int want_wolf = cfg.wolf;
+    const char *env_wolf = getenv("GLITCH_WOLF");
+    if (env_wolf && *env_wolf) want_wolf = atoi(env_wolf) != 0;
+    if (cli_no_wolf) want_wolf = 0;
+    g_wolf_kitty = term_supports_kitty_images();
+    g_wolf_enabled = want_wolf && (g_wolf_kitty || utf8);
 
     /* Gather system info once per frame loop */
     struct utsname un;
@@ -4041,17 +4394,35 @@ int main(int argc, char **argv) {
         snprintf(mem_buf, sizeof(mem_buf), "%.2f GiB / %.2f GiB", used_gib, total_gib);
 
         build_stats(&cfg, distro, kernel, uptime_buf, mem_buf, cpu_name, &un, stats, &stats_count);
+        int rows = frame_rows(stats_count);
+        wolf_begin(rows);
 
         printf("\e[H\e[2J");
         if (have_image) {
-            print_kitty_image_file(img_path, stats_count);
+            print_kitty_image_file(img_path, rows);
         }
+        wolf_take(-1, 1); /* straight to her howl */
         print_frame(0, stats, stats_count, have_image);
+        wolf_show();
+        wolf_stage_finish(&g_wolf);
         printf("\e[?25h");
+        fflush(stdout);
         return 0;
     }
 
+    /* Ctrl-C: finish cleanly (cursor back, her images tidied) */
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_stop_signal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+
     int frame = 0;
+    int first = 1;
+    int wolf_tick = 0;
+    const int script_ticks = wolf_script_ticks();
+    const int howl_tick = wolf_howl_tick();
     struct timespec start_ts;
     clock_gettime(CLOCK_MONOTONIC, &start_ts);
 
@@ -4087,31 +4458,59 @@ int main(int argc, char **argv) {
         snprintf(mem_buf, sizeof(mem_buf), "%.2f GiB / %.2f GiB", used_gib, total_gib);
 
         build_stats(&cfg, distro, kernel, uptime_buf, mem_buf, cpu_name, &un, stats, &stats_count);
+        int rows = frame_rows(stats_count);
+        wolf_begin(rows);
 
-        printf("\e[H\e[2J");
-        if (have_image) {
-            print_kitty_image_file(img_path, stats_count);
+        if (first) {
+            /* clear once; later frames redraw in place so images stay */
+            printf("\e[H\e[2J");
+            if (have_image) {
+                print_kitty_image_file(img_path, rows);
+            }
+            first = 0;
+        } else {
+            printf("\e[H");
+        }
+        wolf_take(wolf_tick, 0);
+        if (g_wolf.on && wolf_tick == howl_tick) {
+            ca_launch_gliders(4); /* her howl sends a fleet across the field */
         }
         print_frame(frame, stats, stats_count, have_image);
+        wolf_show();
 
         fflush(stdout);
         frame = (frame + 1) % FRAMES;
         g_frame_counter++;
+        wolf_tick++;
         usleep(delay);
 
+        if (g_stop) {
+            break;
+        }
         if (duration_ms > 0) {
             struct timespec now_ts;
             clock_gettime(CLOCK_MONOTONIC, &now_ts);
-            unsigned long elapsed_ms =
-                (unsigned long)((now_ts.tv_sec - start_ts.tv_sec) * 1000UL +
-                                (now_ts.tv_nsec - start_ts.tv_nsec) / 1000000UL);
-            if (elapsed_ms >= duration_ms) {
+            /* signed: the nanosecond difference is negative half the time */
+            long long elapsed_ll = (long long)(now_ts.tv_sec - start_ts.tv_sec) * 1000LL +
+                                   (long long)(now_ts.tv_nsec - start_ts.tv_nsec) / 1000000LL;
+            unsigned long elapsed_ms = elapsed_ll > 0 ? (unsigned long)elapsed_ll : 0;
+            /* with the default duration, let her finish her script */
+            int wolf_waits = g_wolf.on && !duration_set && wolf_tick < script_ticks;
+            if (elapsed_ms >= duration_ms && !wolf_waits) {
                 break;
             }
         }
     }
 
-    /* not reached */
+    /* the last frame leaves her howling with the heart lit */
+    if (g_wolf.on) {
+        printf("\e[H");
+        wolf_take(-1, 1);
+        print_frame(frame, stats, stats_count, have_image);
+        wolf_show();
+        wolf_stage_finish(&g_wolf);
+    }
     printf("\e[?25h");
+    fflush(stdout);
     return 0;
 }

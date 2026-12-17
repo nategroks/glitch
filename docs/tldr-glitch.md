@@ -28,6 +28,10 @@
 
 `glitch --ca off`
 
+- Leave out the wolf (she runs, rears and howls in the image lane by default):
+
+`glitch --no-wolf`
+
 - Rebuild with new shape or colors after editing config:
 
 `./scripts/install.sh`
